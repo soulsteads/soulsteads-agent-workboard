@@ -9,8 +9,8 @@ authenticated HTTP API. You follow progress in a live, read-only web dashboard.
 One binary. One SQLite database. No frontend build or external database service.
 
 [Quickstart](#quickstart) · [Agent access](#connect-your-agents) ·
-[Screenshots](#a-closer-look) · [Command reference](docs/operations.md) ·
-[Validation](docs/validation.md)
+[Screenshots](#a-closer-look) · [Architecture](docs/ARCHITECTURE.md) ·
+[Command reference](docs/operations.md) · [Validation](docs/validation.md)
 
 This is an early source release. Workboard records submitted evidence and review
 decisions; it does not independently verify external outcomes. For backup and
