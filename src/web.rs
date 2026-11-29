@@ -80,6 +80,47 @@ pub fn router(store: Store) -> Router {
 /// Builds the application over a database and hub that other tasks, such as
 /// webhook delivery, also use.
 pub fn shared_router(db: Database, hub: Arc<Hub>) -> Router {
+    router_with_admin(
+        db,
+        hub,
+        ActivityAdmin(std::env::var("WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256").ok()),
+    )
+}
+
+#[derive(Clone)]
+struct ActivityAdmin(Option<String>);
+
+impl ActivityAdmin {
+    fn accepts(&self, headers: &HeaderMap) -> bool {
+        use hmac::{Hmac, Mac};
+        use sha2::{Digest, Sha256};
+        fn hex(s: &str) -> bool {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+        let Some(expected) = self.0.as_deref().filter(|s| hex(s)) else {
+            return false;
+        };
+        let Some(token) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .filter(|s| s.strip_prefix("wba_").is_some_and(hex))
+        else {
+            return false;
+        };
+        let actual = format!("{:x}", Sha256::digest(token.as_bytes()));
+        // Verify fixed-size tags rather than using a short-circuiting comparison.
+        let mut mac = Hmac::<Sha256>::new_from_slice(b"workboard activity verifier v1").unwrap();
+        let mut check = mac.clone();
+        mac.update(expected.as_bytes());
+        check.update(actual.as_bytes());
+        check.verify_slice(&mac.finalize().into_bytes()).is_ok()
+    }
+}
+
+fn router_with_admin(db: Database, hub: Arc<Hub>, admin: ActivityAdmin) -> Router {
     let api = Router::new()
         .route(
             "/schema",
@@ -121,6 +162,28 @@ pub fn shared_router(db: Database, hub: Arc<Hub>) -> Router {
             get(|| async { asset("text/css; charset=utf-8", include_str!("../web/styles.css")) }),
         )
         .nest("/api", api)
+        .route(
+            "/admin/activity",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_str!("../web/admin-activity.html"),
+                )
+            }),
+        )
+        .route(
+            "/admin/activity.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/admin-activity.js"),
+                )
+            }),
+        )
+        .route(
+            "/api/admin/activity",
+            get(admin_activity).layer(Extension(admin)),
+        )
         .fallback(|| async {
             (
                 StatusCode::NOT_FOUND,
@@ -246,6 +309,23 @@ async fn activity(State(db): State<Database>, Query(q): Query<Browse>) -> Respon
     })
     .await
 }
+async fn admin_activity(
+    State(db): State<Database>,
+    Extension(admin): Extension<ActivityAdmin>,
+    headers: HeaderMap,
+    Query(q): Query<Browse>,
+) -> Response {
+    if !admin.accepts(&headers) {
+        return unauthorized();
+    }
+    let mut response = query(db, true, move |s| s.admin_activity(q.before)).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 async fn issue(State(db): State<Database>, Path(key): Path<String>) -> Response {
     query(db, true, move |s| s.observation_issue(&key)).await
 }
@@ -400,6 +480,93 @@ async fn stream(
                 .text("keepalive"),
         )
         .into_response()
+}
+
+#[cfg(test)]
+mod admin_tests {
+    use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use sha2::{Digest, Sha256};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn activity_admin_reads_all_actors_but_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().join("board.db")).unwrap();
+        for actor in ["agent-a", "agent-b"] {
+            let command = serde_json::from_value(json!({
+                "op": "agent_register", "id": actor, "name": "Fixture agent"
+            }))
+            .unwrap();
+            store.execute(actor, command).unwrap();
+        }
+        for i in 0..100 {
+            let actor = if i % 2 == 0 { "agent-a" } else { "agent-b" };
+            let command = serde_json::from_value(json!({
+                "op": "agent_register", "id": format!("fixture-{i}"), "name": "Fixture"
+            }))
+            .unwrap();
+            store.execute(actor, command).unwrap();
+        }
+        let token = format!("wba_{}", "a".repeat(64));
+        let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+        let db = Arc::new(Mutex::new(store));
+        let app = router_with_admin(db.clone(), Arc::new(Hub::new()), ActivityAdmin(Some(hash)));
+        let disabled = router_with_admin(db, Arc::new(Hub::new()), ActivityAdmin(None));
+        async fn call(app: &Router, method: &str, uri: &str, token: &str) -> Response {
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+        let uri = "/api/admin/activity";
+        assert_eq!(call(&disabled, "GET", uri, &token).await.status(), 401);
+        assert_eq!(
+            call(&app, "GET", uri, &format!("wb_{}", "a".repeat(64)))
+                .await
+                .status(),
+            401
+        );
+        assert_eq!(
+            call(&app, "GET", uri, &format!("wba_{}", "b".repeat(64)))
+                .await
+                .status(),
+            401
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/commands", &token).await.status(),
+            401
+        );
+        let response = call(&app, "GET", uri, &token).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let page: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 500_000).await.unwrap())
+                .unwrap();
+        let events = page["events"].as_array().unwrap();
+        assert_eq!(events.len(), 100);
+        for actor in ["agent-a", "agent-b"] {
+            assert!(events.iter().any(|event| event["actor"] == actor));
+        }
+        assert!(events.iter().all(|event| event.get("data").is_none()));
+        let before = page["next_before"].as_i64().unwrap();
+        let response = call(&app, "GET", &format!("{uri}?before={before}"), &token).await;
+        let rest: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 500_000).await.unwrap())
+                .unwrap();
+        assert_eq!(rest["events"].as_array().unwrap().len(), 2);
+        assert!(rest["next_before"].is_null());
+    }
 }
 
 pub async fn serve(store: Store, address: SocketAddr) -> std::io::Result<()> {
