@@ -24,6 +24,28 @@ import urllib.request
 from playwright.sync_api import sync_playwright, expect
 
 
+def contrast_ratio(foreground: str, background: str) -> float:
+    def rgba(color: str) -> tuple[list[float], float]:
+        components = [float(component.strip()) for component in color[color.index("(") + 1 : color.rindex(")")].split(",")]
+        assert len(components) in (3, 4), color
+        return components[:3], components[3] if len(components) == 4 else 1
+
+    foreground_channels, foreground_alpha = rgba(foreground)
+    background_channels, _ = rgba(background)
+    channels = [
+        (foreground_channel * foreground_alpha + background_channel * (1 - foreground_alpha)) / 255
+        for foreground_channel, background_channel in zip(foreground_channels, background_channels)
+    ]
+    linear = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in channels]
+    foreground_luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    background_luminance = sum(
+        weight * (channel / 255 / 12.92 if channel / 255 <= 0.04045 else ((channel / 255 + 0.055) / 1.055) ** 2.4)
+        for weight, channel in zip((0.2126, 0.7152, 0.0722), background_channels)
+    )
+    light, dark = sorted((foreground_luminance, background_luminance), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
 def validate(binary, screenshots, chromium):
     with tempfile.TemporaryDirectory(prefix="workboard-web-") as temp:
         database = Path(temp) / "web.sqlite3"
@@ -102,6 +124,80 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-dialog")).not_to_be_visible()
                 expect(page.locator(".issue-card")).to_have_count(8)
                 expect(page.locator("#connection")).to_have_text("Live")
+                # The shipped surface is a bright operator workspace with a fixed desktop
+                # sidebar, an indigo selected state, and enough contrast for status text.
+                expect(page.locator("body")).to_have_css("background-color", "rgb(245, 247, 251)")
+                expect(page.locator(".topbar")).to_have_css("background-color", "rgb(20, 33, 58)")
+                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(238, 237, 255)")
+                expect(page.locator(".nav-item.selected")).to_have_css("color", "rgb(20, 33, 58)")
+                assert page.locator(".sidebar").bounding_box()["width"] >= 220
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "desktop page overflows"
+                colors = page.evaluate("""() => {
+                    const selected = document.querySelector('.nav-item.selected');
+                    const connect = document.querySelector('#connect');
+                    return {
+                      selectedForeground: getComputedStyle(selected).color,
+                      selectedBackground: getComputedStyle(selected).backgroundColor,
+                      actionForeground: getComputedStyle(connect).color,
+                      actionBackground: getComputedStyle(connect).backgroundColor,
+                    };
+                }""")
+                assert contrast_ratio(colors["selectedForeground"], colors["selectedBackground"]) >= 4.5
+                assert contrast_ratio(colors["actionForeground"], colors["actionBackground"]) >= 4.5
+                # A keyboard user must see a focus outline against the dark topbar, not
+                # merely the indigo outline that works on the light sidebar.
+                sign_out = page.locator("#sign-out")
+                refresh = page.locator("#refresh")
+                sign_out.focus()
+                page.keyboard.press("Tab")
+                assert page.evaluate("document.activeElement === document.querySelector('#refresh')")
+                refresh_focus = page.evaluate("""() => {
+                    const control = document.activeElement;
+                    const topbar = control.closest('.topbar');
+                    const style = getComputedStyle(control);
+                    return { color: style.outlineColor, width: style.outlineWidth, background: getComputedStyle(topbar).backgroundColor };
+                }""")
+                assert refresh_focus["width"] == "3px", refresh_focus
+                assert contrast_ratio(refresh_focus["color"], refresh_focus["background"]) >= 3, refresh_focus
+                page.keyboard.press("Shift+Tab")
+                assert page.evaluate("document.activeElement === document.querySelector('#sign-out')")
+                sign_out_focus = page.evaluate("""() => {
+                    const control = document.activeElement;
+                    const topbar = control.closest('.topbar');
+                    const style = getComputedStyle(control);
+                    return { color: style.outlineColor, width: style.outlineWidth, background: getComputedStyle(topbar).backgroundColor };
+                }""")
+                assert sign_out_focus["width"] == "3px", sign_out_focus
+                assert contrast_ratio(sign_out_focus["color"], sign_out_focus["background"]) >= 3, sign_out_focus
+                # System forced-colors must keep a visible focus indicator rather than
+                # preserving the authored light topbar outline.
+                page.emulate_media(forced_colors="active")
+                refresh.focus()
+                forced_focus = page.evaluate("""() => {
+                    const control = document.activeElement;
+                    const style = getComputedStyle(control);
+                    return { color: style.outlineColor, width: style.outlineWidth, background: getComputedStyle(control.closest('.topbar')).backgroundColor };
+                }""")
+                assert forced_focus["width"] == "3px", forced_focus
+                assert contrast_ratio(forced_focus["color"], forced_focus["background"]) >= 3, forced_focus
+                page.emulate_media(forced_colors="none")
+                # Keyboard activation is the same functional path as pointer navigation,
+                # and uses the visible indigo focus treatment rather than color alone.
+                board_nav = page.get_by_role("button", name="Issue board", exact=False)
+                board_nav.focus()
+                page.keyboard.press("Tab")
+                assert page.evaluate("document.activeElement === document.querySelector('[data-view=agents]')")
+                focus = page.evaluate("""() => {
+                    const style = getComputedStyle(document.activeElement);
+                    return { color: style.outlineColor, width: style.outlineWidth, offset: style.outlineOffset };
+                }""")
+                assert focus == {"color": "rgb(67, 56, 202)", "width": "3px", "offset": "3px"}, focus
+                page.keyboard.press("Enter")
+                expect(page.get_by_role("heading", name="Agents", exact=True)).to_be_visible()
+                board_nav.focus()
+                page.keyboard.press("Space")
+                expect(page.get_by_role("heading", name="Issue board")).to_be_visible()
+                expect(page.locator(".issue-card")).to_have_count(8)
                 if screenshots:
                     Path(screenshots).mkdir(parents=True, exist_ok=True)
                     page.screenshot(path=str(Path(screenshots) / "board-desktop.png"), full_page=True)
@@ -156,12 +252,20 @@ def validate(binary, screenshots, chromium):
                 assert page.locator("#detail-content script").count() == 0
                 page.keyboard.press("Escape")
                 page.get_by_role("button", name="Clear filters").click()
+                # On phones the sidebar becomes a compact header while the wide board
+                # retains its own horizontal scroll region. Neither 320px nor 390px
+                # screens may widen the document.
+                page.set_viewport_size({"width": 320, "height": 844})
+                expect(page.locator(".sidebar")).to_be_visible()
+                expect(page.locator(".sidebar")).to_have_css("position", "static")
+                expect(page.locator(".sidebar nav")).to_have_css("display", "flex")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "320px page overflows"
+                assert page.locator(".board").evaluate("board => board.scrollWidth > board.clientWidth"), "board lost its local horizontal scroll"
                 page.set_viewport_size({"width": 390, "height": 844})
                 expect(page.locator(".sidebar")).to_be_visible()
                 if screenshots:
                     page.screenshot(path=str(Path(screenshots) / "board-mobile.png"), full_page=True)
-                # CSS should constrain horizontal scrolling to the board, not page.
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "mobile page overflows"
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "390px page overflows"
                 page.get_by_role("searchbox", name="Search issues").fill("atomic")
                 page.locator(".issue-card").click()
                 expect(page.locator("#detail-title")).to_have_text(story["title"])
@@ -178,7 +282,7 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-error")).to_contain_text("revoked")
                 assert not errors, errors
                 browser.close()
-            print("PASS: real Chromium login, key rejection/revocation, project switching, filters, issue detail, agents, activity, live CLI updates, XSS-safe text, mobile layout and sign-out")
+            print("PASS: real Chromium login, keyboard navigation and focus treatment, contrast, responsive sidebar/board, key rejection/revocation, project switching, filters, issue detail, agents, activity, live CLI updates, XSS-safe text, mobile layout and sign-out")
         finally:
             process.terminate()
             try:
