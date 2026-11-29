@@ -329,6 +329,32 @@ impl Store {
         tx.commit()?;
         Ok(context)
     }
+    /// Global audit metadata. Raw event payloads are deliberately excluded.
+    pub fn admin_activity(&self, before: Option<i64>) -> Result<Value> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, issue, actor, action, created_at FROM events
+             WHERE (?1 IS NULL OR id < ?1) ORDER BY id DESC LIMIT 101",
+        )?;
+        let rows = statement.query_map(params![before], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "issue": row.get::<_, Option<String>>(1)?,
+                "actor": row.get::<_, String>(2)?,
+                "action": row.get::<_, String>(3)?,
+                "created_at": row.get::<_, i64>(4)?,
+            }))
+        })?;
+        let mut events = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        let more = events.len() > 100;
+        events.truncate(100);
+        let next_before = if more {
+            events.last().and_then(|e| e["id"].as_i64())
+        } else {
+            None
+        };
+        Ok(json!({"events": events, "next_before": next_before}))
+    }
+
     pub fn observation_activity(
         &mut self,
         project: Option<&str>,

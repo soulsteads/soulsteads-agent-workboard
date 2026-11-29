@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workboard activity administrator</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/admin/activity.js" defer></script>
+</head>
+<body>
+  <main>
+    <p><a href="/">Workboard</a></p>
+    <h1>All-agent activity</h1>
+    <p>Read-only audit history. The access key is not saved.</p>
+    <form id="sign-in">
+      <label for="key">Activity administrator key</label>
+      <input id="key" type="password" autocomplete="off" required>
+      <button id="load" type="submit" disabled>View activity</button>
+    </form>
+    <p id="status" role="status"></p>
+    <ol id="events"></ol>
+    <button id="older" type="button" hidden>Load older events</button>
+    <button id="disconnect" type="button" hidden>Sign out</button>
+  </main>
+</body>
+</html>
