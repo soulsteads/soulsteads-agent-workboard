@@ -482,6 +482,27 @@ async fn stream(
         .into_response()
 }
 
+pub async fn serve(store: Store, address: SocketAddr) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    eprintln!(
+        "Agent Workboard · http://{} · API key required",
+        listener.local_addr()?
+    );
+    let db = Arc::new(Mutex::new(store));
+    let hub = Arc::new(Hub::new());
+    let delivery = tokio::spawn(crate::webhooks::run(db.clone(), hub.subscribe()));
+    let closing = hub.clone();
+    let result = axum::serve(listener, shared_router(db, hub))
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            // Open event streams would otherwise keep the server from stopping.
+            closing.close();
+        })
+        .await;
+    delivery.abort();
+    result
+}
+
 #[cfg(test)]
 mod admin_tests {
     use super::*;
@@ -567,25 +588,4 @@ mod admin_tests {
         assert_eq!(rest["events"].as_array().unwrap().len(), 2);
         assert!(rest["next_before"].is_null());
     }
-}
-
-pub async fn serve(store: Store, address: SocketAddr) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    eprintln!(
-        "Agent Workboard · http://{} · API key required",
-        listener.local_addr()?
-    );
-    let db = Arc::new(Mutex::new(store));
-    let hub = Arc::new(Hub::new());
-    let delivery = tokio::spawn(crate::webhooks::run(db.clone(), hub.subscribe()));
-    let closing = hub.clone();
-    let result = axum::serve(listener, shared_router(db, hub))
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            // Open event streams would otherwise keep the server from stopping.
-            closing.close();
-        })
-        .await;
-    delivery.abort();
-    result
 }
