@@ -177,7 +177,7 @@ async function api(path, key = token) {
   });
   if (response.status === 401) {
     const error = new Error(
-      "Your API key is invalid, revoked, or belongs to an inactive agent.",
+      "This Workboard key is invalid, revoked, or disabled. An Activity Admin key only works on the Activity Admin page.",
     );
     error.unauthorized = true;
     throw error;
@@ -210,7 +210,7 @@ function authPrompt(message = "") {
   $("#content").replaceChildren(
     empty(
       "Connect to your workboard",
-      "Use an assigned API key to view projects and follow your agents.",
+      "Use a read-only dashboard key or an assigned agent API key.",
     ),
   );
   $("#project").replaceChildren(
@@ -1164,9 +1164,10 @@ $("#auth-form").addEventListener("submit", async (event) => {
   const key = $("#api-key").value.trim();
   $("#connect").disabled = true;
   try {
-    await api("/api/session", key);
+    const session = await api("/api/session", key);
     token = key;
-    sessionStorage.setItem("workboard-key", key);
+    if (session.role === "board_viewer") sessionStorage.removeItem("workboard-key");
+    else sessionStorage.setItem("workboard-key", key);
     $("#api-key").value = "";
     $("#auth-error").hidden = true;
     $("#auth-dialog").close();

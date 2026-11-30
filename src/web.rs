@@ -60,9 +60,13 @@ impl Default for Hub {
         Self::new()
     }
 }
-/// The caller's key, kept so that a long-lived stream can notice its revocation.
+/// Agent streams keep the key to check revocation. The viewer verifier is
+/// fixed at startup, and viewer streams end on server shutdown.
 #[derive(Clone)]
-struct Token(String);
+enum Session {
+    Agent(Agent, String),
+    BoardViewer,
+}
 #[derive(Default, Deserialize)]
 struct StreamQuery {
     project: Option<String>,
@@ -80,64 +84,77 @@ pub fn router(store: Store) -> Router {
 /// Builds the application over a database and hub that other tasks, such as
 /// webhook delivery, also use.
 pub fn shared_router(db: Database, hub: Arc<Hub>) -> Router {
-    router_with_admin(
+    router_with_access(
         db,
         hub,
         ActivityAdmin(std::env::var("WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256").ok()),
+        BoardViewer(std::env::var("WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256").ok()),
     )
 }
 
 #[derive(Clone)]
 struct ActivityAdmin(Option<String>);
+#[derive(Clone)]
+struct BoardViewer(Option<String>);
 
-impl ActivityAdmin {
-    fn accepts(&self, headers: &HeaderMap) -> bool {
-        use hmac::{Hmac, Mac};
-        use sha2::{Digest, Sha256};
-        fn hex(s: &str) -> bool {
-            s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }
-        let Some(expected) = self.0.as_deref().filter(|s| hex(s)) else {
-            return false;
-        };
-        let Some(token) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .filter(|s| s.strip_prefix("wba_").is_some_and(hex))
-        else {
-            return false;
-        };
-        let actual = format!("{:x}", Sha256::digest(token.as_bytes()));
-        // Verify fixed-size tags rather than using a short-circuiting comparison.
-        let mut mac = Hmac::<Sha256>::new_from_slice(b"workboard activity verifier v1").unwrap();
-        let mut check = mac.clone();
-        mac.update(expected.as_bytes());
-        check.update(actual.as_bytes());
-        check.verify_slice(&mac.finalize().into_bytes()).is_ok()
-    }
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
 }
 
-fn router_with_admin(db: Database, hub: Arc<Hub>, admin: ActivityAdmin) -> Router {
-    let api = Router::new()
+fn configured_key_matches(hash: Option<&str>, prefix: &str, headers: &HeaderMap) -> bool {
+    use hmac::{Hmac, Mac};
+    use sha2::{Digest, Sha256};
+    fn hex(s: &str) -> bool {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+    let Some(expected) = hash.filter(|s| hex(s)) else {
+        return false;
+    };
+    let Some(token) = bearer(headers).filter(|s| s.strip_prefix(prefix).is_some_and(hex)) else {
+        return false;
+    };
+    let actual = format!("{:x}", Sha256::digest(token.as_bytes()));
+    // Verify fixed-size tags rather than using a short-circuiting comparison.
+    let mut mac = Hmac::<Sha256>::new_from_slice(b"workboard configured key verifier v1").unwrap();
+    let mut check = mac.clone();
+    mac.update(expected.as_bytes());
+    check.update(actual.as_bytes());
+    check.verify_slice(&mac.finalize().into_bytes()).is_ok()
+}
+
+fn router_with_access(
+    db: Database,
+    hub: Arc<Hub>,
+    admin: ActivityAdmin,
+    viewer: BoardViewer,
+) -> Router {
+    // Keep the configured viewer credential off agent-only command routes.
+    let agent_api = Router::new()
         .route(
             "/schema",
             get(|| async { Json(crate::mcp::command_schema()) }),
         )
-        .route(
-            "/session",
-            get(|Extension(agent): Extension<Agent>| async move { Json(json!({"agent":agent})) }),
-        )
+        .route("/commands", post(command))
+        .route_layer(middleware::from_fn_with_state(db.clone(), authenticate));
+    let dashboard_api = Router::new()
+        .route("/session", get(session))
         .route("/overview", get(overview))
         .route("/activity", get(activity))
         .route("/issues/{key}", get(issue))
         .route("/issues/{key}/events", get(issue_activity))
         .route("/issues/{key}/comments", get(comments))
         .route("/events/stream", get(stream))
-        .route("/commands", post(command))
-        .route_layer(middleware::from_fn_with_state(db.clone(), authenticate));
+        .route_layer(middleware::from_fn_with_state(
+            db.clone(),
+            authenticate_dashboard,
+        ))
+        .layer(Extension(viewer));
     Router::new()
         .route(
             "/",
@@ -165,7 +182,7 @@ fn router_with_admin(db: Database, hub: Arc<Hub>, admin: ActivityAdmin) -> Route
             "/favicon.svg",
             get(|| async { asset("image/svg+xml", include_str!("../web/favicon.svg")) }),
         )
-        .nest("/api", api)
+        .nest("/api", dashboard_api.merge(agent_api))
         .route(
             "/admin/activity",
             get(|| async {
@@ -219,16 +236,34 @@ async fn headers(request: axum::extract::Request, next: Next) -> Response {
 fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE,"Bearer")], Json(json!({"error":{"code":"unauthorized","message":"A valid API key for an active agent is required"}}))).into_response()
 }
+async fn session(Extension(session): Extension<Session>) -> Json<Value> {
+    Json(match session {
+        Session::Agent(agent, _) => json!({"agent":agent}),
+        Session::BoardViewer => json!({"role":"board_viewer"}),
+    })
+}
+
+async fn authenticate_dashboard(
+    state: State<Database>,
+    Extension(viewer): Extension<BoardViewer>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if configured_key_matches(viewer.0.as_deref(), "wbv_", request.headers()) {
+        request.extensions_mut().insert(Session::BoardViewer);
+        next.run(request).await
+    } else {
+        authenticate(state, request, next).await
+    }
+}
+
 async fn authenticate(
     State(db): State<Database>,
     mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let Some(token) = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
+    let Some(token) = bearer(request.headers())
+        .filter(|s| !s.starts_with("wbv_"))
         .map(str::to_owned)
     else {
         return unauthorized();
@@ -242,8 +277,7 @@ async fn authenticate(
     .await;
     match result {
         Ok(Ok(Some(agent))) => {
-            request.extensions_mut().insert(agent);
-            request.extensions_mut().insert(Token(held));
+            request.extensions_mut().insert(Session::Agent(agent, held));
             next.run(request).await
         }
         Ok(Ok(None)) => unauthorized(),
@@ -319,7 +353,7 @@ async fn admin_activity(
     headers: HeaderMap,
     Query(q): Query<Browse>,
 ) -> Response {
-    if !admin.accepts(&headers) {
+    if !configured_key_matches(admin.0.as_deref(), "wba_", &headers) {
         return unauthorized();
     }
     let mut response = query(db, true, move |s| s.admin_activity(q.before)).await;
@@ -352,11 +386,14 @@ async fn comments(
 }
 async fn command(
     State(db): State<Database>,
-    Extension(agent): Extension<Agent>,
+    Extension(session): Extension<Session>,
     Extension(hub): Extension<Arc<Hub>>,
     headers: HeaderMap,
     Json(command): Json<Command>,
 ) -> Response {
+    let Session::Agent(agent, _) = session else {
+        return unauthorized();
+    };
     if command.is_operator_only() {
         return (StatusCode::FORBIDDEN, Json(json!({"error":{"code":"forbidden","message":"Manage API keys and webhooks locally through the CLI or MCP"}}))).into_response();
     }
@@ -381,7 +418,7 @@ struct StreamState {
     db: Database,
     hub: Arc<Hub>,
     wake: watch::Receiver<u64>,
-    token: String,
+    agent_token: Option<String>,
     project: Option<String>,
     cursor: i64,
     pending: VecDeque<Event>,
@@ -392,11 +429,11 @@ struct StreamState {
 /// that browsers resend on reconnect) resumes from an event id, with `after=0`
 /// replaying the whole log. Each message's `id` is the event id, its `event` is the
 /// action, and its `data` is the event as JSON with lease tokens removed. The
-/// stream ends when the key is revoked, so clients reconnect and learn why.
+/// stream ends if the agent key is revoked or the web service shuts down.
 async fn stream(
     State(db): State<Database>,
     Extension(hub): Extension<Arc<Hub>>,
-    Extension(Token(token)): Extension<Token>,
+    Extension(session): Extension<Session>,
     headers: HeaderMap,
     Query(q): Query<StreamQuery>,
 ) -> Response {
@@ -426,7 +463,10 @@ async fn stream(
         db,
         hub,
         wake,
-        token,
+        agent_token: match session {
+            Session::Agent(_, token) => Some(token),
+            Session::BoardViewer => None,
+        },
         project: q.project,
         cursor,
         pending: VecDeque::new(),
@@ -448,14 +488,16 @@ async fn stream(
             }
             let (db, token, project, cursor) = (
                 st.db.clone(),
-                st.token.clone(),
+                st.agent_token.clone(),
                 st.project.clone(),
                 st.cursor,
             );
             let fetched = tokio::task::spawn_blocking(move || {
                 let store = db.lock().ok()?;
                 // Revocation or deactivation ends the stream on the next check.
-                matches!(store.authenticate(&token), Ok(Some(_))).then_some(())?;
+                if let Some(token) = token {
+                    matches!(store.authenticate(&token), Ok(Some(_))).then_some(())?;
+                }
                 store.events_after(project.as_deref(), cursor, 100).ok()
             })
             .await
@@ -518,6 +560,77 @@ mod admin_tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn dashboard_viewer_is_read_only_and_has_no_agent_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Mutex::new(
+            Store::open(dir.path().join("board.db")).unwrap(),
+        ));
+        let viewer = format!("wbv_{}", "a".repeat(64));
+        let activity = format!("wba_{}", "b".repeat(64));
+        let hash = |token: &str| Some(format!("{:x}", Sha256::digest(token.as_bytes())));
+        let app = |viewer_hash| {
+            router_with_access(
+                db.clone(),
+                Arc::new(Hub::new()),
+                ActivityAdmin(hash(&activity)),
+                BoardViewer(viewer_hash),
+            )
+        };
+        let request = |method: &str, uri: &str, token: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"op":"agent_register","id":"denied","name":"Denied"}"#,
+                ))
+                .unwrap()
+        };
+        let enabled = app(hash(&viewer));
+        let response = enabled
+            .clone()
+            .oneshot(request("GET", "/api/session", &viewer))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let json: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 512).await.unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({"role":"board_viewer"}));
+        for (method, path, token, status) in [
+            ("GET", "/api/overview", viewer.as_str(), 200),
+            ("GET", "/api/schema", viewer.as_str(), 401),
+            ("POST", "/api/commands", viewer.as_str(), 401),
+            ("GET", "/api/admin/activity", viewer.as_str(), 401),
+            ("GET", "/api/session", activity.as_str(), 401),
+            ("GET", "/api/admin/activity", activity.as_str(), 200),
+        ] {
+            assert_eq!(
+                enabled
+                    .clone()
+                    .oneshot(request(method, path, token))
+                    .await
+                    .unwrap()
+                    .status(),
+                status,
+                "{method} {path}"
+            );
+        }
+        for disabled in [None, Some("invalid digest".into()), hash(&activity)] {
+            assert_eq!(
+                app(disabled)
+                    .oneshot(request("GET", "/api/session", &viewer))
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+        }
+        let overview = db.lock().unwrap().observation(None).unwrap();
+        assert_eq!(overview["agents"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
     async fn both_dashboards_use_the_public_workboard_favicon() {
         let app = router(Store::open(":memory:").unwrap());
         for path in ["/", "/admin/activity", "/favicon.svg"] {
@@ -564,8 +677,18 @@ mod admin_tests {
         let token = format!("wba_{}", "a".repeat(64));
         let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
         let db = Arc::new(Mutex::new(store));
-        let app = router_with_admin(db.clone(), Arc::new(Hub::new()), ActivityAdmin(Some(hash)));
-        let disabled = router_with_admin(db, Arc::new(Hub::new()), ActivityAdmin(None));
+        let app = router_with_access(
+            db.clone(),
+            Arc::new(Hub::new()),
+            ActivityAdmin(Some(hash)),
+            BoardViewer(None),
+        );
+        let disabled = router_with_access(
+            db,
+            Arc::new(Hub::new()),
+            ActivityAdmin(None),
+            BoardViewer(None),
+        );
         async fn call(app: &Router, method: &str, uri: &str, token: &str) -> Response {
             app.clone()
                 .oneshot(

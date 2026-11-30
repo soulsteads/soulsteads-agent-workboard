@@ -137,14 +137,14 @@
       <form id="auth-form" class="auth-form">
         <div class="eyebrow">SOULSTEADS · AGENT WORKBOARD</div>
         <h2 id="auth-title">Your agents, in view.</h2>
-        <p>Connect with an assigned agent API key to follow the work.</p>
-        <label for="api-key">API key</label>
+        <p>Connect with a read-only dashboard key or an assigned agent API key.</p>
+        <label for="api-key">Workboard key</label>
         <input
           id="api-key"
           name="api-key"
           type="password"
           autocomplete="off"
-          placeholder="wb_…"
+
           required
         />
         <p id="auth-error" role="alert" hidden></p>
@@ -152,8 +152,7 @@
           Connect to workboard <span aria-hidden="true">→</span>
         </button>
         <small
-          >Your key stays in this browser tab. Access can be revoked by the
-          board operator.</small
+          >Dashboard keys are not saved. Agent keys stay in this browser tab.</small
         >
       </form>
     </dialog>

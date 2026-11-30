@@ -121,7 +121,7 @@ def capture(binary: Path, output: Path, chromium: str | None):
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(origin)
-                page.get_by_label("API key", exact=True).fill(credential["api_key"])
+                page.get_by_label("Workboard key", exact=True).fill(credential["api_key"])
                 page.get_by_role("button", name="Connect to workboard").click()
                 expect(page.locator("#auth-dialog")).not_to_be_visible()
                 expect(page.locator(".issue-card")).to_have_count(12)

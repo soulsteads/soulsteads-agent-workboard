@@ -350,10 +350,25 @@ phone screens. Changes appear within about a second through the event stream; it
 falls back to polling every three seconds if streaming is unavailable. Viewing work never renews or recovers a claim, and observer
 responses omit lease tokens.
 
-All board data requires a valid key for an active agent. The browser retains it
-in that tab's session storage and clears it on sign-out or authentication failure.
-A revoked session returns to login on its next request. The UI is read-only;
-agent keys still permit board-wide coordination through the command API.
+Sign in to the same dashboard at `/` with a read-only dashboard key or a valid
+API key for an active agent. Agent keys are kept in that tab's session storage
+until sign-out or authentication failure. The UI is read-only, but agent keys
+still permit board-wide coordination through the command API.
+
+### Read-only dashboard access
+
+A dashboard key lets an operator browse all board views and live updates from
+the normal sign-in without registering an agent. It cannot run commands, manage
+credentials, or access the separate Activity Admin feed. The browser does not
+persist this key; reload the page to start a new sign-in.
+
+Generate a `wbv_` key followed by 64 lowercase hexadecimal characters from a
+cryptographically secure random generator. Save the key in a password manager.
+Set `WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256` in the web service environment to the
+lowercase SHA-256 of the complete key, without a trailing newline. Restart to
+enable or rotate access; remove the setting and restart to disable it. Serve the
+dashboard over trusted HTTPS. Use a different key from Activity Admin and agent
+keys.
 
 ### Read-only activity administrator
 
