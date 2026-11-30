@@ -137,7 +137,12 @@ CLI flags override environment settings; the default database is
 ### MCP
 
 Use a separate stdio server process for each worker, with its assigned key and the
-same database. Replace the paths and key in your MCP client configuration:
+same database. The stdio server supports [MCP `2026-07-28`](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+with per-request metadata and optional client discovery. It also accepts the
+legacy `initialize` handshake for `2025-11-25`, `2025-06-18`, `2025-03-26`, and
+`2024-11-05`. The HTTP API below is not an MCP endpoint.
+
+Replace the paths and key in your MCP client configuration:
 
 ```json
 {
@@ -154,6 +159,10 @@ same database. Replace the paths and key in your MCP client configuration:
 Call `workboard_execute` with the command object directly, for example
 `{"op":"board","project":"AG"}`. The tool's schema describes all 36 operations;
 key and webhook administration are available only in local operator sessions.
+For Soulsteads Harness v0.1.0, set `mcp_max_schema_bytes = 32768` in `[limits]`
+if the default 16 KiB cap rejects `workboard_execute`. This raises the schema
+size limit, not the tool's permissions; the Harness tool still needs an explicit
+approval policy.
 
 MCP also provides issue and board resources, registry and workflow resources, and
 a `work-issue` prompt. Key validity is checked on every request, so revocation
