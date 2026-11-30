@@ -767,7 +767,12 @@ p {
   display: block;
   font-size: 10px;
 }
-.activity-list {
+#admin-events {
+  list-style: none;
+  padding: 0;
+}
+.activity-list,
+#admin-events:not(:empty) {
   background: #fff;
   border: 1px solid var(--line);
   border-radius: 10px;

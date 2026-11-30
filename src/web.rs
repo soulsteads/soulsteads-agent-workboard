@@ -155,6 +155,14 @@ fn router_with_access(
             authenticate_dashboard,
         ))
         .layer(Extension(viewer));
+    // Explicit read allowlist: no agent session, command schema, or command dispatch.
+    let admin_api = Router::new()
+        .route("/overview", get(overview))
+        .route("/activity", get(admin_activity))
+        .route("/issues/{key}", get(issue))
+        .route("/issues/{key}/events", get(issue_activity))
+        .route("/issues/{key}/comments", get(comments))
+        .route_layer(middleware::from_fn_with_state(admin, authenticate_admin));
     Router::new()
         .route(
             "/",
@@ -183,6 +191,7 @@ fn router_with_access(
             get(|| async { asset("image/svg+xml", include_str!("../web/favicon.svg")) }),
         )
         .nest("/api", dashboard_api.merge(agent_api))
+        .nest("/api/admin", admin_api)
         .route(
             "/admin/activity",
             get(|| async {
@@ -200,10 +209,6 @@ fn router_with_access(
                     include_str!("../web/admin-activity.js"),
                 )
             }),
-        )
-        .route(
-            "/api/admin/activity",
-            get(admin_activity).layer(Extension(admin)),
         )
         .fallback(|| async {
             (
@@ -254,6 +259,18 @@ async fn authenticate_dashboard(
         next.run(request).await
     } else {
         authenticate(state, request, next).await
+    }
+}
+
+async fn authenticate_admin(
+    State(admin): State<ActivityAdmin>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if configured_key_matches(admin.0.as_deref(), "wba_", request.headers()) {
+        next.run(request).await
+    } else {
+        unauthorized()
     }
 }
 
@@ -347,21 +364,8 @@ async fn activity(State(db): State<Database>, Query(q): Query<Browse>) -> Respon
     })
     .await
 }
-async fn admin_activity(
-    State(db): State<Database>,
-    Extension(admin): Extension<ActivityAdmin>,
-    headers: HeaderMap,
-    Query(q): Query<Browse>,
-) -> Response {
-    if !configured_key_matches(admin.0.as_deref(), "wba_", &headers) {
-        return unauthorized();
-    }
-    let mut response = query(db, true, move |s| s.admin_activity(q.before)).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response
+async fn admin_activity(State(db): State<Database>, Query(q): Query<Browse>) -> Response {
+    query(db, true, move |s| s.admin_activity(q.before)).await
 }
 
 async fn issue(State(db): State<Database>, Path(key): Path<String>) -> Response {
@@ -703,6 +707,30 @@ mod admin_tests {
                 .unwrap()
         }
         let uri = "/api/admin/activity";
+        let overview = "/api/admin/overview";
+        let response = call(&app, "GET", overview, &token).await;
+        assert_eq!(response.status(), 200, "administrator can read the board");
+        let board: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 500_000).await.unwrap())
+                .unwrap();
+        assert_eq!(board["agents"].as_array().unwrap().len(), 102);
+        assert_eq!(call(&disabled, "GET", overview, &token).await.status(), 401);
+        for uri in ["/api/overview", "/api/schema", "/api/session"] {
+            assert_eq!(call(&app, "GET", uri, &token).await.status(), 401);
+        }
+        assert_eq!(
+            call(&app, "GET", "/api/admin/schema", &token)
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/admin/commands", &token)
+                .await
+                .status(),
+            404
+        );
+        assert_eq!(call(&app, "POST", overview, &token).await.status(), 405);
         assert_eq!(call(&disabled, "GET", uri, &token).await.status(), 401);
         assert_eq!(
             call(&app, "GET", uri, &format!("wb_{}", "a".repeat(64)))

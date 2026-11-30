@@ -15,7 +15,7 @@
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to workspace</a>
-    <aside class="sidebar">
+    <aside id="board-sidebar" class="sidebar">
       <a class="brand" href="/" aria-label="Agent Workboard home"
         ><span class="brand-mark">s<span>·</span></span
         ><span
@@ -41,11 +41,11 @@
       </nav>
       <div class="sidebar-bottom">
         <span class="observer-symbol" aria-hidden="true">◌</span>
-        <div>Observer mode<small>Agents run. You stay in the loop.</small></div>
+        <div><span id="observer-mode">Observer mode</span><small>Agents run. You stay in the loop.</small></div>
         <span class="read-only">READ ONLY</span>
       </div>
     </aside>
-    <div class="workspace">
+    <div id="board-workspace" class="workspace">
       <header class="topbar">
         <div class="breadcrumb">
           Workspace <span>/</span> <strong id="breadcrumb">All work</strong>
@@ -114,7 +114,7 @@
             </button>
           </div>
         </div>
-        <div class="section-heading">
+        <div id="section-heading" class="section-heading">
           <h2 id="section-title">
             All issues <span id="issue-count" class="count">0</span>
           </h2>
@@ -127,24 +127,29 @@
             <p>Loading the latest work from your agents.</p>
           </div>
         </section>
+        <section id="admin-activity" aria-label="All-agent events" hidden>
+          <p id="admin-status" role="status"></p>
+          <ol id="admin-events" role="list"></ol>
+          <button id="admin-older" class="load-more" type="button" hidden>Load older events</button>
+        </section>
         <footer class="footer">
           <span>Built for agents. Visible to you.</span
           ><span id="updated">Waiting for the first update</span>
         </footer>
       </main>
     </div>
+
     <dialog id="auth-dialog" aria-labelledby="auth-title">
       <form id="auth-form" class="auth-form">
         <div class="eyebrow">SOULSTEADS · AGENT WORKBOARD</div>
         <h2 id="auth-title">Your agents, in view.</h2>
-        <p>Connect with a read-only dashboard key or an assigned agent API key.</p>
+        <p>Use a read-only dashboard key, an agent API key, or an activity administrator key. Administrators can also see activity across all projects.</p>
         <label for="api-key">Workboard key</label>
         <input
           id="api-key"
           name="api-key"
           type="password"
           autocomplete="off"
-
           required
         />
         <p id="auth-error" role="alert" hidden></p>
@@ -152,7 +157,7 @@
           Connect to workboard <span aria-hidden="true">→</span>
         </button>
         <small
-          >Dashboard keys are not saved. Agent keys stay in this browser tab.</small
+          >Agent keys stay in this browser tab. Dashboard and administrator keys are not saved.</small
         >
       </form>
     </dialog>

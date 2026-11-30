@@ -29,6 +29,8 @@ const kindSymbols = {
 };
 const params = new URLSearchParams(location.search);
 let token = sessionStorage.getItem("workboard-key") || "";
+let adminSession = null;
+let authVersion = 0;
 let selectedProject = params.get("project") || "";
 let view = ["board", "agents", "activity"].includes(params.get("view"))
   ? params.get("view")
@@ -169,15 +171,19 @@ function connection(ok, text) {
   $("#connection").textContent = text;
   $("#connection-dot").classList.toggle("offline", !ok);
 }
-async function api(path, key = token) {
-  const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${key}` },
+async function api(path, key = token, admin = adminSession) {
+  const timeout = AbortSignal.timeout(15000);
+  const route = admin ? `/api/admin${path.slice("/api".length)}` : path;
+  const response = await fetch(route, {
+    headers: { Authorization: `Bearer ${admin ? admin.key : key}` },
     cache: "no-store",
-    signal: AbortSignal.timeout(15000),
+    ...(admin ? { credentials: "omit", redirect: "error" } : {}),
+    signal: admin ? AbortSignal.any([admin.controller.signal, timeout]) : timeout,
   });
-  if (response.status === 401) {
+  if (response.status === 401 || (admin && response.status === 403)) {
     const error = new Error(
-      "This Workboard key is invalid, revoked, or disabled. An Activity Admin key only works on the Activity Admin page.",
+      admin ? "The activity administrator key is invalid or access is disabled."
+        : "This Workboard key is invalid, revoked, or disabled.",
     );
     error.unauthorized = true;
     throw error;
@@ -195,28 +201,49 @@ async function api(path, key = token) {
   return response.json();
 }
 function authPrompt(message = "") {
+  authVersion++;
+  if (adminSession) {
+    adminSession.controller.abort();
+    adminSession = null;
+    $("#admin-activity").hidden = true;
+    $("#admin-events").replaceChildren();
+    $("#admin-status").textContent = "";
+    $("#admin-older").hidden = true;
+  }
   stopStream();
   token = "";
   sessionStorage.removeItem("workboard-key");
   snapshot = null;
   signature = "";
+  refreshing = false;
+  $("#refresh").disabled = false;
   detailVersion++;
   detailKey = null;
   detail = null;
   activityExtra = [];
+  activityCursor = null;
+  activityLoaded = false;
   if ($("#issue-dialog").open) $("#issue-dialog").close();
   $("#detail-content").replaceChildren();
+  $("#detail-key").textContent = "";
   $("#metrics").replaceChildren();
+  $("#content").hidden = false;
   $("#content").replaceChildren(
     empty(
       "Connect to your workboard",
-      "Use a read-only dashboard key or an assigned agent API key.",
+      "Use a read-only dashboard key, an agent API key, or an activity administrator key.",
     ),
   );
   $("#project").replaceChildren(
     h("option", { value: "" }, "Connect to a project"),
   );
   $("#breadcrumb").textContent = "All work";
+  $("#observer-mode").textContent = "Observer mode";
+  $("#page-title").textContent = "Workboard";
+  $("#page-description").textContent = "Sign in to view your workspace.";
+  document.title = "Agent Workboard";
+  replaceOptions($("#assignee"), [], "All agents");
+  replaceOptions($("#sprint"), [], "All sprints");
   $("#error").hidden = true;
   $("#issue-count").textContent = "0";
   $("#nav-agent-count").textContent = "0";
@@ -224,6 +251,42 @@ function authPrompt(message = "") {
   $("#auth-error").textContent = message;
   $("#auth-error").hidden = !message;
   if (!$("#auth-dialog").open) $("#auth-dialog").showModal();
+}
+
+async function loadAdminActivity(active, older = false) {
+  if (!active?.ready || active !== adminSession || active.busy || (older && active.before == null)) return;
+  active.busy = true;
+  const status = $("#admin-status");
+  $("#admin-older").disabled = true;
+  status.textContent = "Loading activity…";
+  try {
+    const suffix = older ? `?before=${encodeURIComponent(active.before)}` : "";
+    const data = await api(`/api/activity${suffix}`, "", active);
+    if (active !== adminSession) return;
+    const list = $("#admin-events");
+    const rows = data.events.map((event) => {
+      const timestamp = new Date(event.created_at * 1000).toLocaleString();
+      return h("li", { className: "event" }, h("div", { className: "event-content" },
+        h("div", { className: "event-summary" }, h("strong", {}, event.actor),
+          ` · ${event.action}`, event.issue ? issueLink(event.issue) : null),
+        h("div", { className: "event-meta" }, timestamp)));
+    });
+    if (older) list.append(...rows);
+    else list.replaceChildren(...rows);
+    active.before = data.next_before;
+    active.loaded = true;
+    $("#admin-older").hidden = active.before == null;
+    status.textContent = list.children.length ? `${list.children.length} events shown.` : "No activity recorded yet.";
+  } catch (error) {
+    if (active !== adminSession) return;
+    if (error.unauthorized) authPrompt(error.message);
+    else status.textContent = "Could not load activity. Try refreshing.";
+  } finally {
+    if (active === adminSession) {
+      active.busy = false;
+      $("#admin-older").disabled = false;
+    }
+  }
 }
 function replaceOptions(select, values, first) {
   const previous = select.value;
@@ -333,18 +396,19 @@ async function followEvents() {
     }
   }
 }
-async function refresh() {
-  if (!token || refreshing) return;
+function overviewPath() {
+  return `/api/overview${selectedProject ? `?project=${encodeURIComponent(selectedProject)}` : ""}`;
+}
+async function refresh(initial = null) {
+  if ((!token && !adminSession?.ready) || refreshing) return;
   refreshing = true;
   lastRefresh = Date.now();
   $("#refresh").disabled = true;
   const requestedProject = selectedProject;
-  const requestedToken = token;
+  const requestedAuth = authVersion;
   try {
-    const data = await api(
-      `/api/overview${selectedProject ? `?project=${encodeURIComponent(selectedProject)}` : ""}`,
-    );
-    if (token !== requestedToken || selectedProject !== requestedProject)
+    const data = initial ?? await api(overviewPath());
+    if (authVersion !== requestedAuth || selectedProject !== requestedProject)
       return;
     selectedProject = data.project || "";
     serverOffset = data.server_time * 1000 - Date.now();
@@ -357,7 +421,7 @@ async function refresh() {
         ).values(),
       ];
     snapshot = data;
-    followEvents();
+    if (!adminSession) followEvents();
     $("#error").hidden = true;
     connection(true, "Live");
     $("#updated").textContent =
@@ -376,7 +440,7 @@ async function refresh() {
     if (detailKey) await refreshDetail();
     updateUrl();
   } catch (error) {
-    if (token !== requestedToken || selectedProject !== requestedProject)
+    if (authVersion !== requestedAuth || selectedProject !== requestedProject)
       return;
     if (error.unauthorized) authPrompt(error.message);
     else {
@@ -393,8 +457,10 @@ async function refresh() {
         );
     }
   } finally {
-    refreshing = false;
-    $("#refresh").disabled = false;
+    if (authVersion === requestedAuth) {
+      refreshing = false;
+      $("#refresh").disabled = false;
+    }
   }
 }
 function filteredIssues() {
@@ -782,18 +848,21 @@ function renderActivity() {
             const button = event.currentTarget;
             button.disabled = true;
             const requested = selectedProject;
+            const version = authVersion;
             try {
               const page = await api(
                 `/api/activity?project=${encodeURIComponent(selectedProject)}&before=${before}`,
               );
-              if (requested !== selectedProject || !token) return;
+              if (version !== authVersion || requested !== selectedProject || view !== "activity") return;
               activityExtra.push(...page.items);
               activityCursor = page.next_before;
               activityLoaded = true;
               renderActivity();
             } catch (error) {
-              handleError(error);
-              button.disabled = false;
+              if (version === authVersion && requested === selectedProject) {
+                handleError(error);
+                button.disabled = false;
+              }
             }
           },
         },
@@ -837,7 +906,10 @@ function render() {
       "Newest first · updates live",
     ],
   };
-  const [title, description, section, note] = names[view];
+  const globalActivity = !!adminSession && view === "activity";
+  const [title, description, section, note] = globalActivity
+    ? ["All-agent activity", "Recorded Workboard events across all agents and projects.", "", ""]
+    : names[view];
   $("#page-title").textContent = title;
   document.title = `${title} · Agent Workboard`;
   $("#page-description").textContent = description;
@@ -847,8 +919,13 @@ function render() {
   );
   $("#section-note").textContent = note;
   $("#filters").hidden = view !== "board";
+  $("#metrics").hidden = $("#section-heading").hidden = $("#content").hidden = globalActivity;
+  $(".heading-note").hidden = globalActivity;
+  $("#admin-activity").hidden = !globalActivity;
   $("#content").setAttribute("aria-busy", "false");
-  if (!snapshot.projects.length) {
+  if (globalActivity) {
+    if (!adminSession.loaded) loadAdminActivity(adminSession);
+  } else if (!snapshot.projects.length) {
     $("#content").replaceChildren(
       empty(
         "Your workspace is ready",
@@ -927,8 +1004,10 @@ function detailMore(type, label) {
           page.next_before = data.next_before;
           renderDetail();
         } catch (error) {
-          handleError(error);
-          button.disabled = false;
+          if (detailVersion === version && detailKey === requested) {
+            handleError(error);
+            button.disabled = false;
+          }
         }
       },
     },
@@ -1161,28 +1240,48 @@ function clearFilters() {
 }
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if ($("#connect").disabled) return;
   const key = $("#api-key").value.trim();
+  const version = authVersion;
   $("#connect").disabled = true;
   try {
-    const session = await api("/api/session", key);
-    token = key;
-    if (session.role === "board_viewer") sessionStorage.removeItem("workboard-key");
-    else sessionStorage.setItem("workboard-key", key);
+    let initial = null;
+    if (key.startsWith("wba_")) {
+      $("#api-key").value = "";
+      $("#auth-error").hidden = true;
+      sessionStorage.removeItem("workboard-key");
+      const active = { key, controller: new AbortController(), before: null, ready: false, loaded: false, busy: false };
+      adminSession = active;
+      initial = await api(overviewPath(), "", active);
+      if (version !== authVersion || adminSession !== active) return;
+      active.ready = true;
+      $("#observer-mode").textContent = "Activity administrator";
+    } else {
+      const session = await api("/api/session", key, null);
+      if (version !== authVersion) return;
+      token = key;
+      if (session.role === "board_viewer") sessionStorage.removeItem("workboard-key");
+      else sessionStorage.setItem("workboard-key", key);
+    }
     $("#api-key").value = "";
     $("#auth-error").hidden = true;
     $("#auth-dialog").close();
     signature = "";
-    await refresh();
+    await refresh(initial);
   } catch (error) {
-    $("#auth-error").textContent = error.message;
-    $("#auth-error").hidden = false;
+    if (version === authVersion) authPrompt(error.message);
   } finally {
     $("#connect").disabled = false;
   }
 });
 $("#auth-dialog").addEventListener("cancel", (event) => event.preventDefault());
+$("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
+window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
 $("#sign-out").addEventListener("click", () => authPrompt());
-$("#refresh").addEventListener("click", refresh);
+$("#refresh").addEventListener("click", () => {
+  if (adminSession && view === "activity") loadAdminActivity(adminSession);
+  else refresh();
+});
 $("#project").addEventListener("change", () => {
   selectedProject = $("#project").value;
   signature = "";

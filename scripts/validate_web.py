@@ -10,10 +10,12 @@ Use --install-browser to install the Chromium version in the locked test environ
 All agents, API keys and work are disposable fixtures in a temporary database.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import queue
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -44,6 +46,66 @@ def contrast_ratio(foreground: str, background: str) -> float:
     )
     light, dark = sorted((foreground_luminance, background_luminance), reverse=True)
     return (light + 0.05) / (dark + 0.05)
+
+
+def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        requests = []
+        page.on("request", lambda request: requests.append((request.method, request.url)))
+        page.goto(origin)
+        # Keep the same form and submit button as ordinary Workboard sign-in.
+        field = page.locator("#auth-form input[type=password]")
+        expect(field).to_be_visible()
+        assert not any("/api/" in url for _, url in requests)
+        field.fill("wba_" + secrets.token_hex(32))
+        page.get_by_role("button", name="Connect to workboard").click()
+        expect(page.get_by_role("alert").filter(has_text="administrator key is invalid")).to_be_visible()
+        field.fill(activity_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        expect(page.get_by_role("heading", name="Issue board", exact=True)).to_be_visible(timeout=3000)
+        expect(page.get_by_role("navigation", name="Workspace views")).to_be_visible()
+        expect(page.get_by_label("Project", exact=True)).to_have_value("AG")
+        page.get_by_label("Project", exact=True).select_option("LAB")
+        expect(page.locator("#breadcrumb")).to_have_text("Research lab")
+        expect(page.locator(".issue-card")).to_have_count(1)
+        page.locator(".issue-card").click(timeout=3000)
+        expect(page.get_by_role("heading", name="Comments & handoffs")).to_be_visible()
+        expect(page.locator("#detail-content")).to_contain_text("Activity fixture")
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Agents", exact=False).filter(has=page.locator(".nav-count")).click()
+        expect(page.get_by_role("heading", name="Agents", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Activity", exact=True).click()
+        heading = page.get_by_role("heading", name="All-agent activity")
+        expect(heading).to_be_visible(timeout=3000)
+        assert page.url.split("?", 1)[0].rstrip("/") == origin
+        expect(field).to_have_value("")
+        events = page.locator("#admin-events li")
+        expect(events).to_have_count(100)
+        expect(page.locator("#admin-events")).to_contain_text("forge")
+        expect(page.locator("#admin-events")).to_contain_text("atlas")
+        for key in issue_keys:
+            expect(page.locator("#admin-events")).to_contain_text(key)
+        expect(page.locator("#admin-events")).not_to_contain_text("Private fixture comment")
+        page.get_by_role("button", name="Load older events").click()
+        expect(events.nth(100)).to_be_visible()
+        assert page.evaluate("!sessionStorage.getItem('workboard-key') && localStorage.length === 0")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        api_requests = [(method, url) for method, url in requests if "/api/" in url]
+        assert all(method == "GET" and url.startswith(origin + "/api/admin/") for method, url in api_requests)
+        for path in ("/api/admin/overview", "/api/admin/issues/", "/api/admin/activity"):
+            assert any(url.startswith(origin + path) for _, url in api_requests), path
+        page.get_by_role("button", name="Sign out", exact=True).click()
+        expect(field).to_be_visible()
+        expect(events).to_have_count(0)
+        expect(heading).not_to_be_visible()
+        assert "Activity fixture" not in page.content()
+        page.reload()
+        expect(field).to_be_visible()
+        expect(field).to_have_value("")
+    finally:
+        context.close()
 
 
 def validate(binary, screenshots, chromium):
@@ -92,7 +154,9 @@ def validate(binary, screenshots, chromium):
         create("spike", "Explore agent capability-based routing", assignee="atlas", labels=["research"])
         injection = create("bug", "<img src=x onerror=alert('xss')>", description="<script>alert('unsafe')</script>")
         cli({"op": "link_add", "source": ready["key"], "target": bug["key"], "kind": "blocks"})
-        process = subprocess.Popen([str(binary), "--db", str(database), "web", "--listen", os.environ.get("WORKBOARD_TEST_LISTEN", "127.0.0.1:0")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        activity_key = "wba_" + secrets.token_hex(32)
+        env = {**os.environ, "WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256": hashlib.sha256(activity_key.encode()).hexdigest()}
+        process = subprocess.Popen([str(binary), "--db", str(database), "web", "--listen", os.environ.get("WORKBOARD_TEST_LISTEN", "127.0.0.1:0")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         lines = queue.Queue()
         def read_lines():
             for line in process.stderr:
@@ -110,6 +174,7 @@ def validate(binary, screenshots, chromium):
                 assert json.load(response)["assignee"] == "forge"
             with sync_playwright() as p:
                 browser = p.chromium.launch(**({"executable_path": chromium} if chromium else {}))
+
                 context = browser.new_context(viewport={"width": 1440, "height": 1000})
                 page = context.new_page()
                 errors = []
@@ -281,8 +346,15 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-dialog")).to_be_visible(timeout=10000)
                 expect(page.locator("#auth-error")).to_contain_text("revoked")
                 assert not errors, errors
+                context.close()
+                lab_issue = cli({"op": "issue_create", "project": "LAB", "kind": "task", "title": "Activity fixture"})
+                issue_keys = [story["key"], lab_issue["key"]]
+                for i in range(101):
+                    cli({"op": "comment_add", "key": issue_keys[i % 2], "body": f"Private fixture comment {i}"},
+                        "forge" if i % 2 == 0 else "atlas")
+                validate_activity_sign_in(browser, origin, activity_key, issue_keys)
                 browser.close()
-            print("PASS: real Chromium login, keyboard navigation and focus treatment, contrast, responsive sidebar/board, key rejection/revocation, project switching, filters, issue detail, agents, activity, live CLI updates, XSS-safe text, mobile layout and sign-out")
+            print("PASS: real Chromium login, keyboard navigation and focus treatment, contrast, responsive sidebar/board, key rejection/revocation, project switching, filters, issue detail, agents, all-agent activity sign-in and pagination, live CLI updates, XSS-safe text, mobile layout and sign-out")
         finally:
             process.terminate()
             try:
