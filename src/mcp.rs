@@ -3,8 +3,25 @@ use crate::{Command, Store};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
-const LATEST_PROTOCOL: &str = "2025-11-25";
+const MODERN_PROTOCOL: &str = "2026-07-28";
+const LEGACY_PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
+const INSTRUCTIONS: &str = "Use workboard_execute for all operations. Register the configured actor before mutations. Discover command variants in inputSchema. Read revisions before editing; retain lease tokens from claims. This server coordinates trusted local agents.";
+
+fn supported_versions() -> impl Iterator<Item = &'static str> {
+    std::iter::once(MODERN_PROTOCOL).chain(LEGACY_PROTOCOLS.iter().copied())
+}
+
+fn server_info() -> Value {
+    json!({"name":"soulsteads-agent-workboard","version":env!("CARGO_PKG_VERSION")})
+}
+
+fn capabilities() -> Value {
+    json!({"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"prompts":{"listChanged":false}})
+}
 
 pub fn command_schema() -> Value {
     let mut schema = serde_json::to_value(schemars::schema_for!(Command)).expect("static schema");
@@ -58,6 +75,73 @@ fn tool_schema() -> Value {
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
+
+fn modern_request(method: &str, params: &Value) -> bool {
+    let meta = &params["_meta"];
+    method == "server/discover"
+        || [META_VERSION, META_CAPABILITIES, META_CLIENT]
+            .iter()
+            .any(|key| meta.get(*key).is_some())
+}
+
+fn validate_modern_request(id: &Value, method: &str, params: &Value) -> Option<Value> {
+    let meta = &params["_meta"];
+    let Some(version) = meta[META_VERSION].as_str() else {
+        return Some(rpc_error(
+            id.clone(),
+            -32602,
+            "protocol version required in _meta",
+        ));
+    };
+    if version != MODERN_PROTOCOL {
+        if LEGACY_PROTOCOLS.contains(&version) {
+            return Some(rpc_error(
+                id.clone(),
+                -32602,
+                "use initialize for legacy MCP",
+            ));
+        }
+        let mut error = rpc_error(id.clone(), -32022, "Unsupported protocol version");
+        error["error"]["data"] =
+            json!({"requested":version,"supported":supported_versions().collect::<Vec<_>>()});
+        return Some(error);
+    }
+    if !meta[META_CAPABILITIES].is_object()
+        || meta
+            .get(META_CLIENT)
+            .is_some_and(|info| !info["name"].is_string() || !info["version"].is_string())
+    {
+        return Some(rpc_error(id.clone(), -32602, "invalid client metadata"));
+    }
+    if method == "initialize" {
+        return Some(rpc_error(
+            id.clone(),
+            -32601,
+            "initialize is not supported for this revision",
+        ));
+    }
+    None
+}
+
+fn rpc_result(id: Value, method: &str, modern: bool, mut result: Value) -> Value {
+    if modern {
+        result["resultType"] = json!("complete");
+        if matches!(
+            method,
+            "server/discover"
+                | "tools/list"
+                | "prompts/list"
+                | "resources/list"
+                | "resources/templates/list"
+                | "resources/read"
+        ) {
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
+        }
+    }
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
 fn tool_result(result: Result<(Value, bool), crate::Error>) -> Value {
     match result {
         Ok((value, replayed)) => {
@@ -74,6 +158,16 @@ fn tool_result(result: Result<(Value, bool), crate::Error>) -> Value {
 }
 fn resource(uri: &str, value: Value) -> Value {
     json!({"contents":[{"uri":uri,"mimeType":"application/json","text":value.to_string()}]})
+}
+
+fn resource_not_found(id: Value, modern: bool, uri: &str, legacy_message: &str) -> Value {
+    if modern {
+        let mut error = rpc_error(id, -32602, "Resource not found");
+        error["error"]["data"] = json!({"uri":uri});
+        error
+    } else {
+        rpc_error(id, -32002, legacy_message)
+    }
 }
 
 pub struct Server {
@@ -132,7 +226,19 @@ impl Server {
             }
         }
         let params = request.get("params").cloned().unwrap_or(json!({}));
+        // Modern admission is request-local; legacy commands still require the
+        // old handshake. Neither metadata nor discovery grants actor authority.
+        let modern = modern_request(method, &params);
+        if modern && let Some(error) = validate_modern_request(&id, method, &params) {
+            return Some(error);
+        }
         let result = match method {
+            "server/discover" => json!({
+                "supportedVersions": supported_versions().collect::<Vec<_>>(),
+                "capabilities": capabilities(),
+                "_meta": {"io.modelcontextprotocol/serverInfo":server_info()},
+                "instructions": INSTRUCTIONS,
+            }),
             "initialize" => {
                 if self.initialized {
                     return Some(rpc_error(id, -32600, "already initialized"));
@@ -148,15 +254,18 @@ impl Server {
                     ));
                 }
                 let requested = params["protocolVersion"].as_str().expect("checked");
-                let protocol = match requested {
-                    "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => requested,
-                    _ => LATEST_PROTOCOL,
+                let protocol = if LEGACY_PROTOCOLS.contains(&requested) {
+                    requested
+                } else {
+                    LEGACY_PROTOCOLS[0]
                 };
                 self.initialized = true;
-                json!({"protocolVersion":protocol,"capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"prompts":{"listChanged":false}},"serverInfo":{"name":"soulsteads-agent-workboard","version":env!("CARGO_PKG_VERSION")},"instructions":"Use workboard_execute for all operations. Register the configured actor before mutations. Discover command variants in inputSchema. Read revisions before editing; retain lease tokens from claims. This server coordinates trusted local agents."})
+                json!({"protocolVersion":protocol,"capabilities":capabilities(),"serverInfo":server_info(),"instructions":INSTRUCTIONS})
             }
             "ping" => json!({}),
-            _ if !self.initialized => return Some(rpc_error(id, -32002, "initialize first")),
+            _ if !modern && !self.initialized => {
+                return Some(rpc_error(id, -32002, "initialize first"));
+            }
             "tools/list" => {
                 json!({"tools":[{"name":"workboard_execute","description":"Manage agent projects, epics, stories, tasks, bugs, subtasks, spikes, dependencies, assignments, state transitions, atomic leased claims, comments, events, boards and sprints. All mutations are attributed to the server's configured actor. Issue edits require expected_revision. Inspect the op alternatives in this schema.","inputSchema":tool_schema(),"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}]})
             }
@@ -172,9 +281,14 @@ impl Server {
                     None => None,
                     Some(Value::String(key)) => Some(key),
                     Some(_) => {
-                        return Some(json!({"jsonrpc":"2.0","id":id,"result":tool_result(Err(
-                            crate::Error::Invalid("idempotency_key must be a string".into()),
-                        ))}));
+                        return Some(rpc_result(
+                            id,
+                            method,
+                            modern,
+                            tool_result(Err(crate::Error::Invalid(
+                                "idempotency_key must be a string".into(),
+                            ))),
+                        ));
                     }
                 };
                 match serde_json::from_value::<Command>(arguments) {
@@ -227,21 +341,14 @@ impl Server {
                     }
                 };
                 let Some(c) = command else {
-                    return Some(rpc_error(id, -32002, "resource not found"));
+                    return Some(resource_not_found(id, modern, uri, "resource not found"));
                 };
                 match self.store.execute(&self.actor, c) {
                     Ok(v) => resource(uri, v),
-                    Err(e) => {
-                        return Some(rpc_error(
-                            id,
-                            if e.code() == "not_found" {
-                                -32002
-                            } else {
-                                -32603
-                            },
-                            &e.to_string(),
-                        ));
+                    Err(e) if e.code() == "not_found" => {
+                        return Some(resource_not_found(id, modern, uri, &e.to_string()));
                     }
+                    Err(e) => return Some(rpc_error(id, -32603, &e.to_string())),
                 }
             }
             "prompts/list" => {
@@ -259,7 +366,7 @@ impl Server {
             }
             _ => return Some(rpc_error(id, -32601, "method not found")),
         };
-        Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+        Some(rpc_result(id, method, modern, result))
     }
 }
 

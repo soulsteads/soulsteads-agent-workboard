@@ -263,6 +263,193 @@ fn mcp_stdio_handshake_tools_resources_prompts_and_errors() {
     assert_eq!(success(&dir, "a", json!({"op":"issue_list"}))["total"], 1);
 }
 
+fn modern_rpc(id: i64, method: &str, mut params: Value) -> Value {
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name":"integration-test","version":"1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    rpc(id, method, params)
+}
+
+#[test]
+fn mcp_modern_stdio_reads_without_handshake_and_checks_live_key() {
+    use std::io::{BufRead, BufReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    setup(&dir);
+    let credential = success(
+        &dir,
+        "a",
+        json!({"op":"api_key_create","agent":"a","label":"Fixture"}),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"))
+        .arg("--db")
+        .arg(dir.path().join("board.sqlite3"))
+        .arg("mcp")
+        .env("WORKBOARD_API_KEY", credential["api_key"].as_str().unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |request: Value| -> Value {
+        writeln!(stdin, "{request}").unwrap();
+        let mut line = String::new();
+        assert!(stdout.read_line(&mut line).unwrap() > 0);
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], request["id"]);
+        response
+    };
+    // Discovery isn't a handshake: a valid tool call can be the first request.
+    let board = || json!({"name":"workboard_execute","arguments":{"op":"board","project":"WB"}});
+    let read = ask(modern_rpc(1, "tools/call", board()));
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    assert_eq!(read["result"]["resultType"], "complete");
+    assert_eq!(
+        read["result"]["structuredContent"]["result"],
+        success(&dir, "a", json!({"op":"board","project":"WB"}))
+    );
+
+    let discover = ask(modern_rpc(2, "server/discover", json!({})));
+    let result = &discover["result"];
+    assert_eq!(result["resultType"], "complete");
+    assert!(
+        result["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("2026-07-28"))
+    );
+    assert!(
+        result["supportedVersions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("2025-11-25"))
+    );
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "soulsteads-agent-workboard"
+    );
+    for capability in ["tools", "resources", "prompts"] {
+        assert!(result["capabilities"][capability].is_object());
+    }
+    for (id, method, params) in [
+        (3, "tools/list", json!({})),
+        (4, "resources/list", json!({})),
+        (5, "resources/templates/list", json!({})),
+        (
+            6,
+            "resources/read",
+            json!({"uri":"workboard://projects/WB/board"}),
+        ),
+        (7, "prompts/list", json!({})),
+    ] {
+        let response = ask(modern_rpc(id, method, params));
+        assert_eq!(response["result"]["resultType"], "complete");
+        assert_eq!(response["result"]["ttlMs"], 0);
+        assert_eq!(response["result"]["cacheScope"], "private");
+    }
+    assert_eq!(result["ttlMs"], 0);
+    assert_eq!(result["cacheScope"], "private");
+    let prompt = ask(modern_rpc(
+        8,
+        "prompts/get",
+        json!({"name":"work-issue","arguments":{"project":"WB"}}),
+    ));
+    assert_eq!(prompt["result"]["resultType"], "complete");
+    assert_eq!(prompt["result"]["messages"][0]["role"], "user");
+    let denied = ask(modern_rpc(
+        9,
+        "tools/call",
+        json!({"name":"workboard_execute","arguments":{"op":"api_key_revoke","id":credential["key"]["id"]}}),
+    ));
+    assert_eq!(denied["error"]["code"], -32001);
+    assert_eq!(
+        ask(modern_rpc(10, "tools/call", board()))["result"]["isError"],
+        false
+    );
+    success(
+        &dir,
+        "a",
+        json!({"op":"api_key_revoke","id":credential["key"]["id"]}),
+    );
+    for (id, method, params) in [
+        (11, "tools/call", board()),
+        (12, "server/discover", json!({})),
+    ] {
+        assert_eq!(ask(modern_rpc(id, method, params))["error"]["code"], -32001);
+    }
+    drop(stdin);
+    assert!(child.wait_with_output().unwrap().status.success());
+}
+
+#[test]
+fn mcp_modern_metadata_is_per_request_and_legacy_shape_is_retained() {
+    use agent_workboard::{Store, mcp::Server};
+    let mut server = Server::new(Store::open(":memory:").unwrap(), "a".into());
+    let mut ask = |request| server.handle(request).unwrap();
+    assert_eq!(
+        ask(modern_rpc(1, "server/discover", json!({})))["result"]["resultType"],
+        "complete"
+    );
+    assert_eq!(
+        ask(rpc(2, "tools/list", json!({})))["error"]["code"],
+        -32002
+    );
+    assert_eq!(
+        ask(rpc(
+            3,
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","clientInfo":{},"capabilities":{}})
+        ))["result"]["protocolVersion"],
+        "2025-11-25"
+    );
+    assert_eq!(ask(rpc(4, "ping", json!({})))["result"], json!({}));
+
+    let modern_ping = modern_rpc(5, "ping", json!({}));
+    for field in ["protocolVersion", "clientCapabilities", "clientInfo"] {
+        let key = format!("io.modelcontextprotocol/{field}");
+        let mut invalid = modern_ping.clone();
+        invalid["params"]["_meta"][&key] = json!(null);
+        assert_eq!(ask(invalid)["error"]["code"], -32602, "{field}");
+    }
+    let mut no_identity = modern_ping.clone();
+    no_identity["params"]["_meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientInfo");
+    assert_eq!(ask(no_identity)["result"], json!({"resultType":"complete"}));
+    let mut unsupported = modern_ping;
+    unsupported["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2099-01-01");
+    let error = ask(unsupported)["error"].clone();
+    assert_eq!(error["code"], -32022);
+    assert_eq!(error["data"]["requested"], "2099-01-01");
+    assert_eq!(error["data"]["supported"][0], "2026-07-28");
+
+    let missing = json!({"uri":"workboard://issues/WB-404"});
+    assert_eq!(
+        ask(rpc(6, "resources/read", missing.clone()))["error"]["code"],
+        -32002
+    );
+    let response = ask(modern_rpc(7, "resources/read", missing.clone()));
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    assert_eq!(response["error"]["data"], missing);
+    let unknown = json!({"uri":"workboard://unsupported"});
+    assert_eq!(
+        ask(modern_rpc(8, "resources/read", unknown.clone()))["error"]["data"],
+        unknown
+    );
+    let rejected = ask(modern_rpc(
+        9,
+        "tools/call",
+        json!({"name":"workboard_execute","arguments":{"op":"project_list","idempotency_key":123}}),
+    ));
+    assert_eq!(rejected["result"]["resultType"], "complete");
+    assert_eq!(rejected["result"]["isError"], true);
+}
+
 #[test]
 fn invalid_rpc_and_oversized_frames_do_not_corrupt_store() {
     use agent_workboard::{
