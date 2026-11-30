@@ -161,6 +161,10 @@ fn router_with_admin(db: Database, hub: Arc<Hub>, admin: ActivityAdmin) -> Route
             "/styles.css",
             get(|| async { asset("text/css; charset=utf-8", include_str!("../web/styles.css")) }),
         )
+        .route(
+            "/favicon.svg",
+            get(|| async { asset("image/svg+xml", include_str!("../web/favicon.svg")) }),
+        )
         .nest("/api", api)
         .route(
             "/admin/activity",
@@ -512,6 +516,31 @@ mod admin_tests {
     };
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn both_dashboards_use_the_public_workboard_favicon() {
+        let app = router(Store::open(":memory:").unwrap());
+        for path in ["/", "/admin/activity", "/favicon.svg"] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let content_type = response.headers()[header::CONTENT_TYPE].clone();
+            let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            if path == "/favicon.svg" {
+                assert_eq!(content_type, "image/svg+xml");
+                assert_eq!(body.as_ref(), include_bytes!("../web/favicon.svg"));
+            } else {
+                assert!(
+                    std::str::from_utf8(&body)
+                        .unwrap()
+                        .contains(r#"rel="icon" type="image/svg+xml" href="/favicon.svg""#)
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn activity_admin_reads_all_actors_but_cannot_write() {
