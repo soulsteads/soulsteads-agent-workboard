@@ -281,8 +281,9 @@ when saved, so a saved search can always be run.
 ## Safe retries
 
 When a response is lost, an agent cannot tell whether its mutation happened. Give
-the command an idempotency key and retry freely: the board runs it once and answers
-every repeat with the original result.
+the command an idempotency key: the board runs it once and answers every repeat
+with the stored result. A claim replay omits its token. If you still own the
+live lease, recover the token with a direct `issue_get` for the claimed issue.
 
 | Interface | How to supply the key |
 | --- | --- |

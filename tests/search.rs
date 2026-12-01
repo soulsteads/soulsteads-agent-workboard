@@ -1048,7 +1048,7 @@ fn a_version_three_database_migrates_with_its_history_searchable() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        4
+        agent_workboard::schema::VERSION
     );
     let old_index: i64 = conn
         .query_row(

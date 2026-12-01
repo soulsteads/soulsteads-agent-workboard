@@ -13,19 +13,20 @@ flowchart LR
     H[Authenticated HTTP agent] --> C
     C --> S[Store transactions]
     S --> D[(SQLite database)]
-    U[Read-only dashboard] --> O[Observer API]
+    U[Web workspace] --> O[Observer API]
+    U -->|Active agent key| H
     O --> S
-    S --> E[Immutable events]
+    S --> E[Lease-redacted events]
     E --> W[Optional signed webhooks]
 ```
 
-The persistent boundary is SQLite. [`schema.rs`](../src/schema.rs) defines migrations and tables; [`store.rs`](../src/store.rs) opens the connection, authenticates hashed API keys, and runs mutations in immediate transactions. State such as issue documents, links, comments, events, idempotency records, and webhook delivery cursors therefore shares one database authority. The store appends immutable events for successful mutations, while reads can return consistent snapshots without changing work.
+The persistent boundary is SQLite. [`schema.rs`](../src/schema.rs) defines migrations and tables; [`store.rs`](../src/store.rs) opens the connection, authenticates hashed API keys, and runs mutations in immediate transactions. State such as issue documents, links, comments, events, idempotency records, and webhook delivery cursors therefore shares one database authority. The store appends lease-redacted events for successful mutations, while reads can return consistent snapshots without changing work.
 
-Interfaces serve different roles, not separate business domains. [`main.rs`](../src/main.rs) hosts the JSON CLI and selects the MCP or web server. [`mcp.rs`](../src/mcp.rs) presents `workboard_execute` with the same command alternatives. [`web.rs`](../src/web.rs) serves embedded workspace assets and `/api` endpoints. The workspace reads observer views, which redact lease tokens. For planning and issue management it submits existing HTTP commands under an authenticated active agent identity. Dashboard viewer and activity administrator keys remain read-only. Key and webhook administration stays local-operator-only.
+Interfaces serve different roles, not separate business domains. [`main.rs`](../src/main.rs) hosts the JSON CLI and selects the MCP or web server. [`mcp.rs`](../src/mcp.rs) presents `workboard_execute` with the same command alternatives. [`web.rs`](../src/web.rs) serves embedded workspace assets and `/api` endpoints. The workspace reads observer views, which redact lease tokens. For planning and issue management it submits existing HTTP commands under an authenticated active agent identity. Dashboard viewer and activity administrator keys remain read-only. Agent command results omit lease tokens except in the original claim response or a direct read by the current lease owner. Key and webhook administration stays local-operator-only.
 
 ## Claim, review, and observation lifecycle
 
-Issue changes are guarded by revisions, dependency checks, and—when a worker claims work—an expiring lease token. The [operations reference](operations.md) describes the allowed transitions and errors. A claim recovers expired claims as needed and, in the same transaction, can move eligible ready work to `in_progress`, assign the worker, and issue a token. Edits, submissions, and transitions check the issue revision and require the current token for leased work. Heartbeats and releases check the token, not the revision. Reassignment checks the revision and can revoke a lease without its token.
+Issue changes are guarded by revisions, dependency checks, and—when a worker claims work—an expiring lease token. The [operations reference](operations.md) describes the allowed transitions and errors. A claim recovers expired claims as needed and, in the same transaction, can move eligible ready work to `in_progress`, assign the worker, and issue a token. An idempotent retry returns the prior outcome without the token or another board mutation. The current owner can retrieve the live token with a direct `issue_get`. Edits, submissions, and transitions check the issue revision and require the current token for leased work. Heartbeats and releases check the token, not the revision. Reassignment checks the revision and can revoke a lease without its token. Workboard removes tokens from event and retry records before storing them. MCP resources and observer views never return them.
 
 ```mermaid
 flowchart TD

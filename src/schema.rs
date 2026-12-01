@@ -12,7 +12,7 @@
 use crate::store::Error;
 use rusqlite::{Connection, TransactionBehavior};
 
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 /// Document fields exposed as virtual generated columns of `issues`.
 const ISSUE_COLUMNS: &[(&str, &str)] = &[
@@ -168,11 +168,13 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Erro
 /// loser must find the work already done, not fail on it.
 pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
     let newer = || Error::Invalid("database schema is newer than this binary".into());
-    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? > VERSION {
+    let mut version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    if version > VERSION {
         return Err(newer());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? > VERSION {
+    version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    if version > VERSION {
         return Err(newer());
     }
     tx.execute_batch(BASE)?;
@@ -212,6 +214,17 @@ pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
         ))?;
     }
     tx.execute_batch(&triggers())?;
+    if version < 5 {
+        // Historical events are issue documents, and cached claim responses wrap
+        // the issue in `claimed`. Preserve the audit and retry records themselves.
+        tx.execute_batch(
+            "UPDATE events SET data=json_remove(data,'$.lease.token')
+               WHERE json_type(data,'$.lease.token') IS NOT NULL;
+             UPDATE idempotency SET response=json_remove(response,'$.lease.token','$.claimed.lease.token')
+               WHERE json_type(response,'$.lease.token') IS NOT NULL
+                  OR json_type(response,'$.claimed.lease.token') IS NOT NULL;",
+        )?;
+    }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
     Ok(())

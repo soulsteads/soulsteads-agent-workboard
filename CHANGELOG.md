@@ -23,6 +23,12 @@ Changes since [v0.3.0](https://github.com/soulsteads/soulsteads-agent-workboard/
   the real submission and review workflow.
 - Clarify that project search keys are case-sensitive.
 
+### Security
+
+- Omit lease tokens from shared views, events, and stored retry responses.
+  Upgrades remove tokens from existing event and retry records without rotating
+  active leases or changing existing backups.
+
 ## 0.3.0
 
 Changes since [`v0.1.0`](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.1.0), whose peeled commit is [`f11ca5b`](https://github.com/soulsteads/soulsteads-agent-workboard/commit/f11ca5bce1f9ffdaa767c440a21dd419521d5d16). The prior 0.2.0 entry was a draft, not a published release.

@@ -84,7 +84,12 @@ sequence. An optional key restricts selection. Missing/unavailable keys yield
 and token issuance are atomic across processes.
 
 A claim lasts 900 seconds by default; `lease_seconds` accepts 1–86400. Only the
-owning actor with the current unexpired token can heartbeat, release, edit or
+initial claim result and a direct `issue_get` by the current, unexpired lease
+owner return the token. Other command results, dashboard views, MCP resources,
+and activity events omit the token while retaining the lease expiry. A retry of
+the same claim with the same idempotency key does not change the live lease.
+
+Only the owning actor with the current unexpired token can heartbeat, release, edit or
 transition a leased issue. Include `lease_token` alongside revisions for edits and
 transitions. Heartbeat extends expiry from the current time. Tokens survive
 in-progress work; evidence submission releases the token on entry to review.
@@ -280,7 +285,7 @@ is the `--idempotency-key` CLI flag, the `Idempotency-Key` HTTP header, or the
 | Situation | Result |
 | --- | --- |
 | First use of a key | The command runs; its result is stored in the same transaction |
-| Same key, same command | The stored result is returned and marked replayed; nothing runs |
+| Same key, same command | The stored result is returned without the lease token and marked replayed; nothing runs |
 | Same key, different command | `conflict` |
 | Command failed | Nothing is stored, so the key can be retried |
 | Read-only command | Key ignored |
@@ -289,9 +294,12 @@ is the `--idempotency-key` CLI flag, the `Idempotency-Key` HTTP header, or the
 
 Replays are marked `"replayed":true` in CLI and MCP (`structuredContent`) output and
 by an `Idempotent-Replayed: true` HTTP header. The comparison uses the parsed command,
-so whitespace and field order do not matter. A replay returns the original result
-verbatim, including a claim's lease token and expiry, which may since have passed.
-The record is stored in the `idempotency` table and pruned as new keys arrive.
+so whitespace and field order do not matter. The `idempotency` table stores no
+lease tokens and is pruned as new keys arrive. If the original claim response
+was lost, use the replay to identify the claimed issue, then use `issue_get` to
+recover its token only if the lease is still yours and unexpired. The database
+migration removes previously stored lease tokens from events and retry records;
+it does not alter current issue leases or clean copies such as existing backups.
 
 ## Search and indexes
 

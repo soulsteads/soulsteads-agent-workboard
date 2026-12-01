@@ -641,10 +641,10 @@ async fn streams_never_carry_lease_tokens() {
         .unwrap()
         .to_owned();
     assert!(
-        run(&mut s, "admin", json!({"op":"events","limit":1000}))
+        !run(&mut s, "admin", json!({"op":"events","limit":1000}))
             .to_string()
             .contains(&token),
-        "precondition: the raw log does hold the token"
+        "the event log must not hold the token"
     );
     let (addr, _) = serve(&b).await;
     let mut stream = Stream::open(addr, "/api/events/stream?after=0", Some(&b.key), &[]).await;
@@ -1279,7 +1279,7 @@ async fn webhooks_deliver_new_events_in_order_signed_and_without_lease_tokens() 
         made["webhook"]["id"].as_str().unwrap().to_owned(),
         made["secret"].as_str().unwrap().to_owned(),
     );
-    {
+    let token = {
         let mut s = db.lock().unwrap();
         run(
             &mut s,
@@ -1295,8 +1295,11 @@ async fn webhooks_deliver_new_events_in_order_signed_and_without_lease_tokens() 
             &mut s,
             "worker",
             json!({"op":"issue_claim","project":"PUSH"}),
-        );
-    }
+        )["claimed"]["lease"]["token"]
+            .as_str()
+            .expect("a successful claim gives its worker a token")
+            .to_owned()
+    };
     hub.notify();
     until("three deliveries", 5, || sink.count() >= 3).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -1314,18 +1317,6 @@ async fn webhooks_deliver_new_events_in_order_signed_and_without_lease_tokens() 
     let ids: Vec<i64> = bodies.iter().map(|e| e["id"].as_i64().unwrap()).collect();
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "out of order: {ids:?}");
 
-    let token = {
-        let list = run(
-            &mut db.lock().unwrap(),
-            "admin",
-            json!({"op":"events","limit":1000}),
-        );
-        list.as_array()
-            .unwrap()
-            .iter()
-            .find_map(|e| e["data"]["lease"]["token"].as_str().map(str::to_owned))
-            .unwrap()
-    };
     for (headers, body) in sink.received.lock().unwrap().iter() {
         assert!(
             !body.contains(&token),
