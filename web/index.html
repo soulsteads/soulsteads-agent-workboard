@@ -38,11 +38,14 @@
         <button class="nav-item" data-view="activity">
           <span aria-hidden="true">↗</span> Activity
         </button>
+        <button class="nav-item" data-view="planning">
+          <span aria-hidden="true">▤</span> Projects &amp; sprints
+        </button>
       </nav>
       <div class="sidebar-bottom">
         <span class="observer-symbol" aria-hidden="true">◌</span>
         <div><span id="observer-mode">Observer mode</span><small>Agents run. You stay in the loop.</small></div>
-        <span class="read-only">READ ONLY</span>
+        <span id="access-mode" class="read-only">READ ONLY</span>
       </div>
     </aside>
     <div id="board-workspace" class="workspace">
@@ -112,8 +115,34 @@
             <button id="clear-filters" class="text-button" hidden>
               Clear filters
             </button>
+            <button id="create-issue" class="management-primary" type="button" hidden>
+              + New issue
+            </button>
+            <span id="read-only-hint" class="management-hint" hidden>
+              Connect with an active agent key to manage issues.
+            </span>
           </div>
         </div>
+        <section id="planning-tools" aria-label="Planning tools" hidden>
+          <p id="planning-status" class="management-status" role="status"></p>
+          <div id="planning-forms" class="management-grid" hidden>
+            <form id="create-project-form" class="management-form management-panel" aria-labelledby="new-project-title">
+              <h3 id="new-project-title">New project</h3>
+              <label class="management-field">Project key <input name="key" required pattern="[A-Z]{1,16}" maxlength="16" placeholder="1–16 uppercase letters"></label>
+              <label class="management-field">Project name <input name="name" required></label>
+              <label class="management-field">Description <textarea name="description" rows="2"></textarea></label>
+              <p class="management-status" data-form-status role="status"></p>
+              <button type="submit" class="management-primary">Create project</button>
+            </form>
+            <form id="create-sprint-form" class="management-form management-panel" aria-labelledby="new-sprint-title">
+              <h3 id="new-sprint-title">New sprint</h3>
+              <label class="management-field">Sprint name <input name="name" required></label>
+              <label class="management-field">Goal <textarea name="goal" rows="2"></textarea></label>
+              <p class="management-status" data-form-status role="status"></p>
+              <button type="submit" class="management-primary">Create sprint</button>
+            </form>
+          </div>
+        </section>
         <div id="section-heading" class="section-heading">
           <h2 id="section-title">
             All issues <span id="issue-count" class="count">0</span>
@@ -172,7 +201,85 @@
           ×
         </button>
       </div>
+      <div id="detail-stale" class="management-panel" hidden>
+        <p role="status">New activity is available. Finish your edit or reload the issue.</p>
+        <button id="reload-issue" class="management-secondary" type="button">Reload issue</button>
+      </div>
       <div id="detail-content"></div>
+    </dialog>
+    <dialog id="create-issue-dialog" aria-labelledby="create-issue-title">
+      <div class="management-dialog-header">
+        <div>
+          <span class="eyebrow">ISSUE MANAGEMENT</span>
+          <h2 id="create-issue-title">Create issue</h2>
+        </div>
+        <button id="close-create-issue" class="icon-button" type="button" aria-label="Close create issue form">×</button>
+      </div>
+      <form id="create-issue-form" class="management-form">
+        <label class="management-field">
+          <span>Project</span>
+          <select name="project" disabled aria-label="Project"></select>
+          <small>Switch projects on the board to create work elsewhere.</small>
+        </label>
+        <div class="management-grid">
+          <label class="management-field">
+            <span>Issue type</span>
+            <select name="kind" required aria-label="Issue type">
+              <option value="epic">Epic</option><option value="story">Story</option>
+              <option value="task" selected>Task</option><option value="bug">Bug</option>
+              <option value="subtask">Subtask</option><option value="spike">Spike</option>
+            </select>
+          </label>
+          <label class="management-field">
+            <span>Priority</span>
+            <select name="priority" aria-label="Priority">
+              <option value="low">Low</option><option value="medium" selected>Medium</option>
+              <option value="high">High</option><option value="critical">Critical</option>
+            </select>
+          </label>
+        </div>
+        <label class="management-field">
+          <span>Title</span>
+          <input name="title" required maxlength="300" aria-label="Title" autocomplete="off">
+        </label>
+        <label class="management-field">
+          <span>Description</span>
+          <textarea name="description" rows="4" aria-label="Description"></textarea>
+        </label>
+        <label class="management-field">
+          <span>Acceptance criteria (one per line)</span>
+          <textarea name="acceptance_criteria" rows="3" aria-label="Acceptance criteria"></textarea>
+        </label>
+        <div class="management-grid">
+          <label class="management-field">
+            <span>Assignee</span>
+            <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
+          </label>
+          <label class="management-field">
+            <span>Sprint</span>
+            <select name="sprint" aria-label="Sprint"><option value="">No sprint</option></select>
+          </label>
+        </div>
+        <div class="management-grid">
+          <label class="management-field">
+            <span>Parent issue</span>
+            <input name="parent" aria-label="Parent issue" placeholder="Optional issue key">
+          </label>
+          <label class="management-field">
+            <span>Estimate</span>
+            <input name="estimate" type="number" min="0" step="0.25" aria-label="Estimate">
+          </label>
+        </div>
+        <label class="management-field">
+          <span>Labels (comma separated)</span>
+          <input name="labels" aria-label="Labels" autocomplete="off">
+        </label>
+        <p id="create-issue-status" class="management-status" role="status" aria-live="polite"></p>
+        <div class="management-actions">
+          <button id="cancel-create-issue" class="text-button" type="button">Cancel</button>
+          <button class="management-primary" type="submit">Create issue</button>
+        </div>
+      </form>
     </dialog>
   </body>
 </html>

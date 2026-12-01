@@ -1231,3 +1231,176 @@ dialog::backdrop {
 #sign-out {
   font-size: 10px;
 }
+
+.management-primary {
+  border: 1px solid var(--ss-primary);
+  border-radius: 8px;
+  background: var(--ss-primary);
+  color: #fff;
+  font-weight: 700;
+  padding: 9px 14px;
+  min-height: 40px;
+}
+.management-primary:hover {
+  background: var(--ss-primary-hover);
+  border-color: var(--ss-primary-hover);
+}
+.management-primary:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+.management-hint {
+  color: var(--ss-muted);
+  font-size: 12px;
+}
+#create-issue-dialog {
+  inset: 0;
+  margin: auto;
+  width: min(720px, calc(100vw - 28px));
+  height: auto;
+  max-height: min(92dvh, 900px);
+  border: 1px solid var(--ss-line);
+  border-radius: 16px;
+  background: var(--ss-paper);
+  color: var(--ss-ink);
+  padding: 24px;
+  overflow-y: auto;
+  box-shadow: 0 24px 80px rgb(20 33 58 / 22%);
+}
+.management-dialog-header,
+.management-actions,
+.management-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.management-dialog-header {
+  margin-bottom: 18px;
+}
+.management-dialog-header h2 {
+  margin: 4px 0 0;
+  color: var(--ss-ink);
+}
+.management-form {
+  display: grid;
+  gap: 14px;
+}
+.management-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ss-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.management-field input,
+.management-field textarea,
+.management-field select,
+.management-form input,
+.management-form textarea,
+.management-form select {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--ss-line);
+  border-radius: 8px;
+  background: var(--ss-paper);
+  color: var(--ss-ink);
+  padding: 9px 11px;
+  font: inherit;
+  font-weight: 450;
+}
+.management-field textarea {
+  min-height: 82px;
+  resize: vertical;
+}
+.management-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.management-actions {
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+.management-status {
+  min-height: 1.3em;
+  margin: 0;
+  color: var(--ss-muted);
+  font-size: 12px;
+}
+.management-status[data-error="true"] {
+  color: #a4362a;
+}
+.management-status[data-success="true"] {
+  color: #176b4d;
+}
+.issue-management {
+  display: grid;
+  gap: 14px;
+}
+.issue-management details {
+  border: 1px solid var(--ss-line);
+  border-radius: 10px;
+  background: var(--ss-paper);
+  padding: 12px;
+}
+.issue-management summary {
+  color: var(--ss-primary);
+  font-weight: 750;
+  cursor: pointer;
+}
+.issue-management form {
+  margin-top: 12px;
+}
+.issue-management .management-form {
+  gap: 12px;
+}
+.management-panel {
+  border: 1px solid var(--ss-line);
+  border-radius: 10px;
+  padding: 12px;
+}
+.management-panel h4 {
+  margin: 0 0 10px;
+  color: var(--ss-ink);
+}
+.management-readonly {
+  border-left: 3px solid var(--ss-primary);
+  background: #f2f4ff;
+  color: var(--ss-muted);
+  border-radius: 0 8px 8px 0;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.management-review-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.management-secondary {
+  border: 1px solid var(--ss-line);
+  border-radius: 8px;
+  background: var(--ss-paper);
+  color: var(--ss-ink);
+  font-weight: 650;
+  padding: 8px 12px;
+}
+.management-secondary:hover {
+  border-color: var(--ss-primary);
+  color: var(--ss-primary);
+}
+@media (max-width: 640px) {
+  #create-issue-dialog {
+    width: calc(100vw - 18px);
+    max-height: 96dvh;
+    padding: 16px;
+    border-radius: 12px;
+  }
+  .management-grid {
+    grid-template-columns: 1fr;
+  }
+  .management-hint {
+    display: none;
+  }
+}
