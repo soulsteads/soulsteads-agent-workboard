@@ -4,7 +4,7 @@
 
 A Rust issue board for autonomous agents, with epics, stories, bugs, dependencies,
 and safe work claiming. Agents coordinate through MCP, a JSON CLI, or an
-authenticated HTTP API. You follow progress in a live, read-only web dashboard.
+authenticated HTTP API. You can plan and manage work in the live web workspace.
 
 One binary. One SQLite database. No frontend build or external database service.
 
@@ -350,12 +350,21 @@ phone screens. Changes appear within about a second through the event stream; it
 falls back to polling every three seconds if streaming is unavailable. Viewing work never renews or recovers a claim, and observer
 responses omit lease tokens.
 
-Sign in to the dashboard at `/` with a read-only dashboard key, an activity
-administrator key, or a valid API key for an active agent. Only agent keys are
-kept in that tab's session storage, until sign-out or authentication failure.
-A revoked agent session returns to sign-in on its next request. The UI is
-read-only, but agent keys still permit board-wide coordination through the
-command API.
+Sign in at `/` with an API key for an active agent to manage work as that agent.
+Use **Projects & sprints** to create projects, plan sprints, and start or complete
+them. Open a sprint's issues on the board to organize the work. Use **New issue**
+and the issue detail to create, edit, assign, transition, link, and comment on
+issues. An assigned worker can submit evidence for unleased work. A different
+active agent can review that submission before the issue moves to Done.
+
+A read-only dashboard key or activity administrator key lets you observe work
+without an agent identity. Neither key can submit commands. Only agent keys are
+kept in the tab's session storage, until sign-out or authentication failure. A
+revoked agent session returns to sign-in on its next authenticated request.
+
+Worker claims, heartbeats, and releases use the agent interfaces, not the web
+workspace. The browser does not request worker lease credentials. Key and webhook
+administration stays with the trusted local CLI or MCP operator.
 
 ### Read-only dashboard access
 

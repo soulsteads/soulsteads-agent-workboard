@@ -32,7 +32,7 @@ let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
 let authVersion = 0;
 let selectedProject = params.get("project") || "";
-let view = ["board", "agents", "activity"].includes(params.get("view"))
+let view = ["board", "agents", "activity", "planning"].includes(params.get("view"))
   ? params.get("view")
   : "board";
 let snapshot = null;
@@ -47,11 +47,28 @@ let detailKey = null;
 let detail = null;
 let detailVersion = 0;
 let detailSignature = "";
+let detailRead = 0;
 let activityExtra = [];
 let activityCursor = null;
 let activityLoaded = false;
 let serverOffset = 0;
 let metricsExpired = -1;
+let writerAgent = null;
+let writerAuthVersion = -1;
+let issueActionNotice = "";
+// Reconcile uncertain writes across form rerenders in this tab, not across tabs.
+const operations = new Map();
+const retryWindow = 23 * 60 * 60 * 1000; // The server retains keys for 24 hours.
+let detailDraft = 0;
+const issueTransitions = {
+  backlog: ["ready", "canceled"],
+  ready: ["backlog", "in_progress", "blocked", "canceled"],
+  in_progress: ["ready", "blocked", "in_review", "canceled"],
+  blocked: ["ready", "in_progress", "backlog", "canceled"],
+  in_review: ["in_progress", "blocked", "done", "canceled"],
+  done: ["backlog"],
+  canceled: ["backlog"],
+};
 let pendingIssue = params.get("issue");
 
 function h(tag, props = {}, ...children) {
@@ -61,6 +78,7 @@ function h(tag, props = {}, ...children) {
       node.addEventListener(key.slice(2).toLowerCase(), value);
     else if (key === "className") node.className = value;
     else if (key === "text") node.textContent = value;
+    else if (typeof value === "boolean") node.toggleAttribute(key, value);
     else if (value !== null && value !== undefined)
       node.setAttribute(key, value);
   }
@@ -200,8 +218,180 @@ async function api(path, key = token, admin = adminSession) {
   }
   return response.json();
 }
+function syncManagementAccess() {
+  const canManage = Boolean(token && writerAgent && !adminSession);
+  const projectReady = Boolean(selectedProject && snapshot?.project === selectedProject);
+  $("#create-issue").hidden = !canManage || !projectReady;
+  $("#create-sprint-form").hidden = !projectReady;
+  $("#planning-forms").hidden = !canManage;
+  $("#read-only-hint").hidden = canManage || !token || Boolean(adminSession);
+  $("#access-mode").textContent = canManage ? "CAN EDIT" : "READ ONLY";
+  if (!adminSession) $("#observer-mode").textContent = canManage ? `Signed in as ${writerAgent.id}` : "Observer mode";
+}
+async function discoverWriter(version = authVersion) {
+  const credential = token;
+  if (!credential || adminSession) {
+    writerAgent = null;
+    writerAuthVersion = version;
+    syncManagementAccess();
+    return;
+  }
+  if (writerAuthVersion === version) return;
+  let identity;
+  try {
+    identity = await api("/api/session", credential, false);
+  } catch (error) {
+    if (error.unauthorized && version === authVersion && credential === token) throw error;
+    // Lack of an identity reply is not a viewer grant. Try again on refresh.
+    return;
+  }
+  if (version !== authVersion || credential !== token) return;
+  applyIdentity(identity, version);
+}
+function applyIdentity(identity, version) {
+  if (!identity?.agent?.id && identity?.role !== "board_viewer") return;
+  writerAgent = identity?.agent || null;
+  writerAuthVersion = version;
+  signature = "";
+  syncManagementAccess();
+  if (detail) renderDetail();
+}
+function newOperation() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return { key: `workboard-${nonce}`, firstSent: Date.now(), busy: false, accepted: false };
+}
+async function postCommand(command, credential, key) {
+  const response = await fetch("/api/commands", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${credential}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": key,
+    },
+    body: JSON.stringify(command),
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try {
+      message = (await response.json()).error?.message || message;
+    } catch {
+      // Keep the HTTP status fallback.
+    }
+    const error = new Error(message);
+    error.unauthorized = response.status === 401;
+    error.conflict = response.status === 409;
+    error.uncertain = response.status >= 500;
+    throw error;
+  }
+  return response.json();
+}
+function setManagementStatus(form, message, kind = "") {
+  const status = form.querySelector("[data-form-status]") ||
+    (form.id === "create-issue-form" ? $("#create-issue-status") : null);
+  if (!status) return;
+  status.textContent = message;
+  if (kind === "error") status.dataset.error = "true";
+  else delete status.dataset.error;
+  if (kind === "success") status.dataset.success = "true";
+  else delete status.dataset.success;
+}
+async function submitManagementCommand(form, command, successMessage, targetIssue = detailKey, onSuccess) {
+  if (!writerAgent || !token || adminSession || form.hasAttribute("data-saving")) return;
+  const version = authVersion;
+  const issueVersion = detailVersion;
+  const project = selectedProject;
+  const credential = token;
+  const target = targetIssue;
+  const current = () => version === authVersion && credential === token && project === selectedProject &&
+    (!target || (target === detailKey && issueVersion === detailVersion));
+  const identity = JSON.stringify([writerAgent.id, target || null, command]);
+  const operation = operations.get(identity) || newOperation();
+  if (operation.busy || operation.accepted) {
+    setManagementStatus(form, operation.busy ? "This command is already being submitted." :
+      "Workboard already accepted this sprint change. Refresh to see the current state.");
+    return;
+  }
+  if (Date.now() - operation.firstSent >= retryWindow) {
+    setManagementStatus(form, "The safe retry window has ended. Verify the outcome in Workboard before proceeding.", "error");
+    return;
+  }
+  operation.busy = true;
+  operations.set(identity, operation);
+  let accepted = false;
+  const editable = [...form.querySelectorAll("input, textarea, select")].filter((input) => !input.disabled);
+  for (const input of editable) input.disabled = true;
+  if (target) detailDraft++;
+  form.dataset.saving = "true";
+  form.setAttribute("aria-busy", "true");
+  for (const button of form.querySelectorAll('button[type="submit"]')) button.disabled = true;
+  setManagementStatus(form, "Submitting once…");
+  if (target) $("#reload-issue").disabled = true;
+  try {
+    const result = await postCommand(command, credential, operation.key);
+    accepted = true;
+    // Sprint transitions only move forward. A stale snapshot can remount the
+    // previous action before readback; never send that transition a second time.
+    if (command.op === "sprint_transition") operation.accepted = true;
+    else operations.delete(identity);
+    if (version === authVersion && (command.op === "comment_add" || command.op === "issue_create")) form.reset();
+    if (!current()) return;
+    delete form.dataset.dirty;
+    form.dataset.saving = "readback";
+    if (target) issueActionNotice = successMessage;
+    setManagementStatus(form, successMessage, "success");
+    if (form.id === "create-issue-form") $("#create-issue-dialog").close();
+    onSuccess?.(result);
+    if (target) await refreshDetail();
+    if (refreshing) wake();
+    else await refresh();
+  } catch (error) {
+    const uncertain = error.uncertain || error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof SyntaxError;
+    if (!accepted && !uncertain) operations.delete(identity);
+    if (!current()) return;
+    if (error.unauthorized) {
+      authPrompt(error.message);
+      return;
+    }
+    const message = accepted ? `${successMessage} Refresh to see the saved state.` : uncertain
+      ? `${error.message} The result is unknown. Check the current state before retrying the same command in this tab. The browser did not retry it.`
+      : error.message;
+    setManagementStatus(form, message, "error");
+    if (target) issueActionNotice = message;
+    if (target && error.conflict) await refreshDetail();
+  } finally {
+    operation.busy = false;
+    for (const input of editable) input.disabled = false;
+    if (form.isConnected) {
+      delete form.dataset.saving;
+      form.removeAttribute("aria-busy");
+      for (const button of form.querySelectorAll('button[type="submit"]')) {
+        // A separate draft may delay rebuilding the detail. Do not offer the
+        // old revision again after a successful command.
+        button.disabled = accepted && (command.expected_revision !== undefined || operation.accepted);
+      }
+    }
+    $("#reload-issue").disabled = Boolean($("#detail-content form[data-saving]"));
+  }
+}
 function authPrompt(message = "") {
   authVersion++;
+  writerAgent = null;
+  writerAuthVersion = -1;
+  operations.clear();
+  issueActionNotice = "";
+  if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
+  $("#planning-tools").hidden = true;
+  $("#planning-status").textContent = "";
+  for (const id of ["create-issue-form", "create-project-form", "create-sprint-form"]) {
+    const form = $("#" + id);
+    form.reset();
+    setManagementStatus(form, "");
+  }
   if (adminSession) {
     adminSession.controller.abort();
     adminSession = null;
@@ -212,6 +402,7 @@ function authPrompt(message = "") {
   }
   stopStream();
   token = "";
+  syncManagementAccess();
   sessionStorage.removeItem("workboard-key");
   snapshot = null;
   signature = "";
@@ -407,6 +598,7 @@ async function refresh(initial = null) {
   const requestedProject = selectedProject;
   const requestedAuth = authVersion;
   try {
+    await discoverWriter(requestedAuth);
     const data = initial ?? await api(overviewPath());
     if (authVersion !== requestedAuth || selectedProject !== requestedProject)
       return;
@@ -880,6 +1072,7 @@ function handleError(error) {
 }
 function render() {
   if (!snapshot) return;
+  syncManagementAccess();
   renderMetrics();
   document.querySelectorAll("[data-view]").forEach((b) => {
     b.classList.toggle("selected", b.dataset.view === view);
@@ -905,6 +1098,12 @@ function render() {
       "Project activity",
       "Newest first · updates live",
     ],
+    planning: [
+      "Projects & sprints",
+      "Plan work in the selected project. Switch projects in the sidebar.",
+      "Project sprints",
+      "Planned · active · completed",
+    ],
   };
   const globalActivity = !!adminSession && view === "activity";
   const [title, description, section, note] = globalActivity
@@ -919,17 +1118,20 @@ function render() {
   );
   $("#section-note").textContent = note;
   $("#filters").hidden = view !== "board";
+  $("#planning-tools").hidden = view !== "planning";
   $("#metrics").hidden = $("#section-heading").hidden = $("#content").hidden = globalActivity;
   $(".heading-note").hidden = globalActivity;
   $("#admin-activity").hidden = !globalActivity;
   $("#content").setAttribute("aria-busy", "false");
   if (globalActivity) {
     if (!adminSession.loaded) loadAdminActivity(adminSession);
+  } else if (view === "planning") {
+    renderPlanning();
   } else if (!snapshot.projects.length) {
     $("#content").replaceChildren(
       empty(
         "Your workspace is ready",
-        "Create a project through the CLI, MCP, or authenticated HTTP API. Agent work will appear here automatically.",
+        "Create a project from Projects & sprints with an active agent key. Agent work will appear here once a project exists.",
       ),
     );
     $("#issue-count").textContent = "0";
@@ -937,6 +1139,51 @@ function render() {
   else if (view === "agents") renderAgents();
   else renderActivity();
   updateLeases();
+}
+function renderPlanning() {
+  const { project, sprints, projects, issues } = snapshot;
+  const current = projects.find((item) => item.key === project);
+  $("#issue-count").textContent = sprints.length;
+  const summary = current ? h("p", { className: "prose" }, `${current.key} · ${current.name}`, current.description ? ` — ${current.description}` : "") : null;
+  const labels = { planned: "Planned", active: "Active", completed: "Completed" };
+  const counts = new Map();
+  for (const issue of issues) {
+    if (issue.sprint && !["done", "canceled"].includes(issue.state)) {
+      counts.set(issue.sprint, (counts.get(issue.sprint) || 0) + 1);
+    }
+  }
+  const active = sprints.find((sprint) => sprint.state === "active");
+  const cards = sprints.map((sprint) => {
+    const open = counts.get(sprint.id) || 0;
+    const next = sprint.state === "planned" ? "active" : sprint.state === "active" ? "completed" : null;
+    const reason = next === "completed" && open ? "Finish or move open issues before completing." :
+      next === "active" && active ? "Complete the active sprint first." : "";
+    const form = writerAgent && next ? h("form", {
+      className: "management-form",
+      onSubmit: (event) => {
+        event.preventDefault();
+        if (reason) return;
+        const notice = `${sprint.name}: ${labels[next]}.`;
+        submitManagementCommand(event.currentTarget,
+          { op: "sprint_transition", id: sprint.id, state: next }, notice, null,
+          () => { $("#planning-status").textContent = notice; });
+      },
+    }, reason ? h("p", { className: "muted prose" }, reason) : null,
+      h("button", { type: "submit", className: "management-secondary", disabled: Boolean(reason) }, next === "active" ? "Start sprint" : "Complete sprint"),
+      h("p", { className: "management-status", "data-form-status": "", role: "status" })) : null;
+    return h("article", { className: "management-panel", "aria-label": sprint.name },
+      h("h3", {}, sprint.name), h("p", {}, labels[sprint.state]),
+      h("p", { className: "muted prose" }, `${open} open ${open === 1 ? "issue" : "issues"}`),
+      sprint.goal ? h("p", { className: "prose" }, sprint.goal) : null,
+      h("button", { className: "text-button", type: "button", onClick: () => {
+        clearFilters();
+        $("#sprint").value = sprint.id;
+        setView("board");
+        $("#main").focus();
+      } }, "View issues in sprint"), form);
+  });
+  $("#content").replaceChildren(...[summary, cards.length ? h("div", { className: "management-grid" }, cards) :
+    empty(current ? "No sprints yet" : "No projects yet", current ? "Plan a sprint to organize issues in this project." : "Create a project to start planning.")].filter(Boolean));
 }
 function setView(next) {
   view = next;
@@ -959,11 +1206,11 @@ function detailSection(label, content) {
     content,
   );
 }
-function commentsContent() {
+function commentHistory() {
   const items = detail.comments.items;
   return h(
     "div",
-    {},
+    { id: "issue-comments" },
     items.length
       ? items.map((c) =>
           h(
@@ -984,6 +1231,35 @@ function commentsContent() {
       : null,
   );
 }
+function commentsContent() {
+  return h("div", {}, commentHistory(),
+    writerAgent && token && !adminSession
+      ? h(
+          "form",
+          {
+            className: "management-form management-panel",
+            onSubmit: (event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              submitManagementCommand(
+                form,
+                { op: "comment_add", key: detail.issue.key, body: form.elements.namedItem("body").value },
+                "Comment added.",
+              );
+            },
+          },
+          h("h4", {}, "Add a comment"),
+          managementField("Comment", h("textarea", { name: "body", required: true, rows: 4, maxlength: 10000, "aria-label": "Comment" })),
+          h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
+          h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-primary" }, "Add comment")),
+        )
+      : null,
+  );
+}
+function issueHistory() {
+  return h("div", { id: "issue-events" }, detail.activity.items.map(eventNode),
+    detail.activity.next_before ? detailMore("events", "Load earlier history") : null);
+}
 function detailMore(type, label) {
   return h(
     "button",
@@ -994,15 +1270,24 @@ function detailMore(type, label) {
         button.disabled = true;
         const requested = detailKey;
         const version = detailVersion;
-        const page = detail[type === "events" ? "activity" : "comments"];
+        const field = type === "events" ? "activity" : "comments";
+        const page = detail[field];
         try {
           const data = await api(
             `/api/issues/${encodeURIComponent(requested)}/${type}?before=${page.next_before}`,
           );
-          if (detailVersion !== version || detailKey !== requested) return;
-          page.items.push(...data.items);
+          if (detailVersion !== version || detailKey !== requested || detail[field] !== page) return;
+          page.items = [...new Map([...page.items, ...data.items].map((item) => [item.id, item])).values()];
           page.next_before = data.next_before;
-          renderDetail();
+          const next = type === "events" ? issueHistory() : commentHistory();
+          const old = button.parentElement;
+          const focused = document.activeElement === button || document.activeElement === document.body;
+          old.replaceWith(next);
+          if (focused) {
+            const focusTarget = next.querySelector(".load-more") || next;
+            if (focusTarget === next) next.tabIndex = -1;
+            focusTarget.focus({ preventScroll: true });
+          }
         } catch (error) {
           if (detailVersion === version && detailKey === requested) {
             handleError(error);
@@ -1013,6 +1298,331 @@ function detailMore(type, label) {
     },
     label,
   );
+}
+function managementField(label, control) {
+  return h("label", { className: "management-field" }, h("span", {}, label), control);
+}
+function formValue(form, name) {
+  return form.elements.namedItem(name)?.value?.trim() || "";
+}
+function splitLines(value) {
+  return value.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
+}
+function priorityOptions(selected) {
+  return ["low", "medium", "high", "critical"].map((value) =>
+    h("option", { value, selected: value === selected }, value[0].toUpperCase() + value.slice(1)),
+  );
+}
+function issueEditForm(issue) {
+  const canEditSprint = snapshot?.project === issue.project;
+  const projectSprints = canEditSprint ? snapshot.sprints : [];
+  const field = (name, label, value, type = "text", attributes = {}) =>
+    managementField(label, h("input", { name, type, value: value ?? "", ...attributes }));
+  const textarea = (name, label, value, rows = 3) =>
+    managementField(label, h("textarea", { name, rows }, value ?? ""));
+  const sprintOptions = [
+    h("option", { value: "", selected: !issue.sprint }, "No sprint"),
+    // The independently read project overview can lag this issue's revision.
+    issue.sprint && !projectSprints.some((sprint) => sprint.id === issue.sprint)
+      ? h("option", { value: issue.sprint, selected: true }, `Current sprint (${issue.sprint})`) : null,
+    ...projectSprints.filter((sprint) => sprint.state !== "completed" || sprint.id === issue.sprint).map((sprint) =>
+      h("option", { value: sprint.id, selected: sprint.id === issue.sprint }, `${sprint.name} · ${sprint.state}`),
+    ),
+  ];
+  return h(
+    "details",
+    { className: "management-panel" },
+    h("summary", {}, "Edit issue"),
+    h(
+      "form",
+      {
+        id: "edit-issue-form",
+        className: "management-form",
+        onSubmit: (event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const estimateText = formValue(form, "estimate");
+          const parent = formValue(form, "parent");
+          const sprint = formValue(form, "sprint");
+          const changes = {};
+          const update = (key, value, old) => {
+            if (JSON.stringify(value) !== JSON.stringify(old)) changes[key] = value;
+          };
+          const optional = (key, value) => {
+            if (value !== (issue[key] ?? null)) changes[value === null ? `clear_${key}` : key] = value ?? true;
+          };
+          update("title", formValue(form, "title"), issue.title.trim());
+          update("description", form.elements.namedItem("description").value, issue.description.replace(/\r\n?/g, "\n"));
+          update("acceptance_criteria", splitLines(form.elements.namedItem("acceptance_criteria").value), splitLines(issue.acceptance_criteria.join("\n")));
+          update("priority", formValue(form, "priority"), issue.priority);
+          const labels = (value) => value.split(",").map((part) => part.trim()).filter(Boolean);
+          update("labels", labels(formValue(form, "labels")), labels(issue.labels.join(",")));
+          optional("estimate", estimateText ? Number(estimateText) : null);
+          optional("parent", parent || null);
+          if (canEditSprint) optional("sprint", sprint || null);
+          if (!Object.keys(changes).length) {
+            setManagementStatus(form, "No changes to save.");
+            return;
+          }
+          if ((issue.submission || issue.review) && !["done", "canceled"].includes(issue.state) &&
+              !confirm("Save these edits? They will clear the current submission and review. Work in review will return to In progress.")) return;
+          submitManagementCommand(form, { op: "issue_update", key: issue.key, expected_revision: issue.revision, ...changes }, "Issue details saved.");
+        },
+      },
+      field("title", "Title", issue.title, "text", { required: true, maxlength: 300, "aria-label": "Title" }),
+      textarea("description", "Description", issue.description, 4),
+      managementField("Priority", h("select", { name: "priority", "aria-label": "Priority" }, ...priorityOptions(issue.priority))),
+      textarea("acceptance_criteria", "Acceptance criteria (one per line)", (issue.acceptance_criteria || []).join("\n")),
+      field("labels", "Labels (comma separated)", (issue.labels || []).join(", ")),
+      h(
+        "div",
+        { className: "management-grid" },
+        field("estimate", "Estimate", issue.estimate, "number", { min: 0, step: "0.25", "aria-label": "Estimate" }),
+        canEditSprint ? managementField("Sprint", h("select", { name: "sprint", "aria-label": "Sprint" }, ...sprintOptions)) :
+          h("small", {}, `Select project ${issue.project} to edit sprint membership.`),
+      ),
+      field("parent", "Parent issue key", issue.parent, "text", { placeholder: "Optional issue key", "aria-label": "Parent issue key" }),
+      h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
+      h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-primary" }, "Save changes")),
+    ),
+  );
+}
+function issueAssignmentForm(issue) {
+  const options = [
+    h("option", { value: "", selected: !issue.assignee }, "Unassigned"),
+    ...(snapshot?.agents || []).filter((agent) => agent.active || agent.id === issue.assignee).map((agent) =>
+      h("option", { value: agent.id, selected: agent.id === issue.assignee }, `${agent.name} (@${agent.id})`),
+    ),
+  ];
+  return h(
+    "form",
+    {
+      className: "management-form management-panel",
+      onSubmit: (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const assignee = formValue(form, "assignee") || null;
+        if (assignee === issue.assignee) {
+          setManagementStatus(form, "Choose a different assignee to change the assignment.");
+          return;
+        }
+        if ((issue.lease || (issue.submission && !["done", "canceled"].includes(issue.state))) &&
+            !confirm("Change the assignment? This can revoke a claim or clear review evidence.")) return;
+        submitManagementCommand(
+          form,
+          { op: "issue_assign", key: issue.key, expected_revision: issue.revision, assignee },
+          "Assignment saved.",
+        );
+      },
+    },
+    h("h4", {}, "Assignment"),
+    managementField("Assignee", h("select", { name: "assignee", "aria-label": "Assignee" }, ...options)),
+    h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
+    h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-secondary" }, "Save assignment")),
+  );
+}
+function issueTransitionForm(issue) {
+  if (issue.lease) return h("p", { className: "muted prose" }, "The worker controls status while a lease exists. No lease credentials are available in this workspace.");
+  const canClose = issue.review?.approved && issue.review.submission_id === issue.submission?.id;
+  const choices = (issueTransitions[issue.state] || []).filter((state) =>
+    state !== "in_review" && (state !== "done" || canClose));
+  if (!choices.length) return h("p", { className: "muted prose" }, "No state transitions are available.");
+  return h(
+    "form",
+    {
+      className: "management-form management-panel",
+      onSubmit: (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        submitManagementCommand(
+          form,
+          { op: "issue_transition", key: issue.key, expected_revision: issue.revision, state: formValue(form, "state") },
+          "Issue status updated.",
+        );
+      },
+    },
+    h("h4", {}, "Status"),
+    managementField(
+      "Move to",
+      h("select", { name: "state", "aria-label": "Move to" }, ...choices.map((state) => h("option", { value: state }, stateNames[state]))),
+    ),
+    h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
+    h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-secondary" }, "Update status")),
+  );
+}
+function issueReviewForm(issue) {
+  if (issue.state !== "in_review" || !issue.submission || issue.review) return null;
+  if ([issue.submission.actor, issue.assignee].includes(writerAgent.id)) {
+    return h("p", { className: "management-readonly" }, "This submission needs a reviewer other than its worker.");
+  }
+  return h(
+    "form",
+    {
+      className: "management-form management-panel",
+      onSubmit: (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const approved = event.submitter?.value === "approve";
+        submitManagementCommand(
+          form,
+          {
+            op: "issue_review",
+            key: issue.key,
+            expected_revision: issue.revision,
+            submission_id: issue.submission.id,
+            approved,
+            note: form.elements.namedItem("review-note").value,
+          },
+          approved ? "Review approved." : "Changes requested.",
+        );
+      },
+    },
+    h("h4", {}, "Review submission"),
+    managementField("Review note", h("textarea", { name: "review-note", required: true, rows: 3, "aria-label": "Review note" })),
+    h("p", { className: "muted prose" }, "Workboard checks reviewer permissions and submission revision on the server."),
+    h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
+    h(
+      "div",
+      { className: "management-review-actions" },
+      h("button", { type: "submit", value: "approve", className: "management-primary" }, "Approve"),
+      h("button", { type: "submit", value: "request_changes", className: "management-secondary" }, "Request changes"),
+    ),
+  );
+}
+function issueSubmissionForm(issue) {
+  if (issue.state !== "in_progress" || issue.assignee !== writerAgent.id || issue.lease) return null;
+  const evidenceFields = () => h("div", { className: "management-grid", "data-evidence": "" },
+    managementField("Evidence reference", h("input", { name: "reference", required: true })),
+    managementField("Evidence summary", h("input", { name: "evidence_summary", required: true })));
+  const evidence = h("div", { className: "management-form" }, evidenceFields());
+  return h("form", {
+    className: "management-form management-panel",
+    onSubmit: (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      submitManagementCommand(form, {
+        op: "issue_submit", key: issue.key, expected_revision: issue.revision,
+        summary: formValue(form, "summary"),
+        evidence: Array.from(evidence.children, (row) => ({
+          reference: row.querySelector('[name="reference"]').value.trim(),
+          summary: row.querySelector('[name="evidence_summary"]').value.trim(),
+        })),
+      }, "Evidence submitted for independent review.");
+    },
+  }, h("h4", {}, "Submit work"),
+    managementField("Submission summary", h("textarea", { name: "summary", required: true, rows: 3 })),
+    evidence,
+    h("button", { type: "button", className: "management-secondary", onClick: (event) => {
+      if (evidence.children.length >= 64) return;
+      const row = evidenceFields();
+      row.append(h("button", { type: "button", className: "text-button", onClick: () => {
+        row.remove();
+        addEvidence.disabled = false;
+        addEvidence.focus();
+      } }, "Remove this reference"));
+      evidence.append(row);
+      const addEvidence = event.currentTarget;
+      addEvidence.disabled = evidence.children.length === 64;
+      row.querySelector("input").focus();
+    } }, "Add evidence reference"),
+    h("p", { className: "management-status", "data-form-status": "", role: "status" }),
+    h("button", { type: "submit", className: "management-primary" }, "Submit for review"));
+}
+function issueRelationships(issue) {
+  const kinds = { blocks: "Blocks", blocked_by: "Is blocked by", relates_to: "Relates to", duplicates: "Duplicates" };
+  const add = h("form", {
+    className: "management-form management-panel",
+    onSubmit: (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const other = formValue(form, "other");
+      const choice = formValue(form, "relationship");
+      const incoming = choice === "blocked_by";
+      submitManagementCommand(form, {
+        op: "link_add", kind: incoming ? "blocks" : choice,
+        source: incoming ? other : issue.key, target: incoming ? issue.key : other,
+      }, "Relationship added.");
+    },
+  }, h("h4", {}, "Add a relationship"),
+    managementField("Other issue key", h("input", { name: "other", required: true, placeholder: "e.g. AG-12" })),
+    managementField("Relationship", h("select", { name: "relationship", "aria-label": "Relationship" },
+      Object.entries(kinds).map(([value, label]) => h("option", { value }, label)))),
+    h("p", { className: "management-status", "data-form-status": "", role: "status" }),
+    h("button", { type: "submit", className: "management-secondary" }, "Add relationship"));
+  return h("div", { className: "management-form" }, add, detail.links.map((link) => {
+    const other = link.source === issue.key ? link.target : link.source;
+    const kind = link.kind === "blocks" && link.target === issue.key ? "blocked_by" : link.kind;
+    return h("form", {
+      className: "management-panel",
+      onSubmit: (event) => {
+        event.preventDefault();
+        if (!confirm(`Remove the ${kinds[kind].toLowerCase()} relationship with ${other}?`)) return;
+        submitManagementCommand(event.currentTarget, { op: "link_remove", ...link }, "Relationship removed.");
+      },
+    }, h("p", { className: "prose" }, `${kinds[kind]} ${other}`),
+      h("button", { type: "submit", className: "management-secondary", "aria-label": `Remove relationship with ${other}` }, "Remove"),
+      h("p", { className: "management-status", "data-form-status": "", role: "status" }));
+  }));
+}
+function issueManagementContent(issue) {
+  if (!writerAgent || !token || adminSession)
+    return h("p", { className: "management-readonly" }, "Read-only access. Connect with an active agent key to edit, assign, comment on, review, or transition this issue.");
+  return h(
+    "div",
+    { className: "issue-management" },
+    h("p", { className: "management-status", role: "status", "aria-live": "polite" }, issueActionNotice),
+    issueTransitionForm(issue),
+    issueAssignmentForm(issue),
+    issue.lease ? null : issueEditForm(issue),
+    issueSubmissionForm(issue),
+    issueReviewForm(issue),
+    issueRelationships(issue),
+  );
+}
+function populateCreateIssueOptions() {
+  const form = $("#create-issue-form");
+  const current = snapshot.projects.find((item) => item.key === selectedProject);
+  const project = form.elements.namedItem("project");
+  project.replaceChildren(h("option", { value: current.key }, `${current.key} · ${current.name}`));
+  const assignee = form.elements.namedItem("assignee");
+  assignee.replaceChildren(
+    h("option", { value: "", selected: true }, "Unassigned"),
+    ...snapshot.agents.filter((agent) => agent.active).map((agent) => h("option", { value: agent.id }, `${agent.name} (@${agent.id})`)),
+  );
+  const sprint = form.elements.namedItem("sprint");
+  sprint.replaceChildren(
+    h("option", { value: "", selected: true }, "No sprint"),
+    ...snapshot.sprints.filter((item) => item.state !== "completed").map((item) => h("option", { value: item.id }, `${item.name} · ${item.state}`)),
+  );
+}
+function openCreateIssue() {
+  if (!writerAgent || !token || adminSession || !selectedProject || snapshot?.project !== selectedProject) return;
+  const form = $("#create-issue-form");
+  form.reset();
+  populateCreateIssueOptions();
+  setManagementStatus(form, "");
+  $("#create-issue-dialog").showModal();
+  form.elements.namedItem("title").focus();
+}
+function createIssueFormSubmit(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const estimateText = formValue(form, "estimate");
+  const command = {
+    op: "issue_create",
+    project: formValue(form, "project"),
+    kind: formValue(form, "kind"),
+    title: formValue(form, "title"),
+    description: form.elements.namedItem("description").value,
+    acceptance_criteria: splitLines(form.elements.namedItem("acceptance_criteria").value),
+    assignee: formValue(form, "assignee") || null,
+    parent: formValue(form, "parent") || null,
+    sprint: formValue(form, "sprint") || null,
+    labels: formValue(form, "labels").split(",").map((part) => part.trim()).filter(Boolean),
+    estimate: estimateText ? Number(estimateText) : null,
+    priority: formValue(form, "priority"),
+  };
+  submitManagementCommand(form, command, "Issue created.", null);
 }
 function renderDetail() {
   if (!detail) return;
@@ -1161,33 +1771,32 @@ function renderDetail() {
       h("p", {className: "muted prose"}, "Review record only. Workboard does not verify external outcomes."))));
   }
   nodes.push(detailSection("Comments & handoffs", commentsContent()));
-  nodes.push(
-    detailSection(
-      "Issue history",
-      h(
-        "div",
-        {},
-        detail.activity.items.map(eventNode),
-        detail.activity.next_before
-          ? detailMore("events", "Load earlier history")
-          : null,
-      ),
-    ),
-  );
+  nodes.push(detailSection("Management", issueManagementContent(i)));
+  nodes.push(detailSection("Issue history", issueHistory()));
   const scroll = $("#issue-dialog").scrollTop;
   $("#detail-content").replaceChildren(...nodes);
   $("#issue-dialog").scrollTop = scroll;
   updateLeases();
 }
-async function refreshDetail() {
+async function refreshDetail({ discardEdits = false } = {}) {
   const requested = detailKey;
   const version = detailVersion;
+  const draft = detailDraft;
   if (!requested) return;
+  const read = ++detailRead;
+  const current = () => read === detailRead && version === detailVersion && requested === detailKey;
   try {
     const data = await api(`/api/issues/${encodeURIComponent(requested)}`);
-    if (version !== detailVersion || requested !== detailKey) return;
+    if (!current()) return;
     const next = JSON.stringify(data);
-    if (detailSignature === next) return;
+    const discard = discardEdits && draft === detailDraft;
+    if (!discard && detailSignature === next) return;
+    if ($("#detail-content form[data-saving='true']") ||
+        (!discard && $("#detail-content form[data-dirty]"))) {
+      $("#detail-stale").hidden = false;
+      return;
+    }
+    $("#detail-stale").hidden = true;
     detailSignature = next;
     if (detail) {
       for (const key of ["activity", "comments"]) {
@@ -1209,7 +1818,7 @@ async function refreshDetail() {
     detail = data;
     renderDetail();
   } catch (error) {
-    if (requested !== detailKey || version !== detailVersion) return;
+    if (!current()) return;
     if (error.unauthorized) authPrompt(error.message);
     else if (!detail)
       $("#detail-content").replaceChildren(
@@ -1220,7 +1829,11 @@ async function refreshDetail() {
   }
 }
 function openIssue(key) {
+  if ($("#detail-content form[data-saving='true']")) return;
+  $("#detail-stale").hidden = true;
+  $("#reload-issue").disabled = false;
   detailKey = key;
+  issueActionNotice = "";
   detail = null;
   detailSignature = "";
   detailVersion++;
@@ -1260,6 +1873,7 @@ $("#auth-form").addEventListener("submit", async (event) => {
       const session = await api("/api/session", key, null);
       if (version !== authVersion) return;
       token = key;
+      applyIdentity(session, version);
       if (session.role === "board_viewer") sessionStorage.removeItem("workboard-key");
       else sessionStorage.setItem("workboard-key", key);
     }
@@ -1275,6 +1889,40 @@ $("#auth-form").addEventListener("submit", async (event) => {
   }
 });
 $("#auth-dialog").addEventListener("cancel", (event) => event.preventDefault());
+$("#create-issue").addEventListener("click", openCreateIssue);
+$("#create-issue-form").addEventListener("submit", createIssueFormSubmit);
+$("#create-project-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const key = formValue(form, "key");
+  submitManagementCommand(form,
+    { op: "project_create", key, name: formValue(form, "name"), description: formValue(form, "description") },
+    `Project ${key} created.`, null, () => {
+      form.reset();
+      selectedProject = key;
+      signature = "";
+      clearFilters();
+      activityExtra = [];
+      activityCursor = null;
+      activityLoaded = false;
+    });
+});
+$("#create-sprint-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!selectedProject || snapshot?.project !== selectedProject) return;
+  submitManagementCommand(form,
+    { op: "sprint_create", project: selectedProject, name: formValue(form, "name"), goal: formValue(form, "goal") },
+    "Sprint planned.", null, () => form.reset());
+});
+for (const id of ["close-create-issue", "cancel-create-issue"]) {
+  $("#" + id).addEventListener("click", () => {
+    if (!$("#create-issue-form[data-saving='true']")) $("#create-issue-dialog").close();
+  });
+}
+$("#create-issue-dialog").addEventListener("cancel", (event) => {
+  if ($("#create-issue-form[data-saving='true']")) event.preventDefault();
+});
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
 $("#sign-out").addEventListener("click", () => authPrompt());
@@ -1285,6 +1933,10 @@ $("#refresh").addEventListener("click", () => {
 $("#project").addEventListener("change", () => {
   selectedProject = $("#project").value;
   signature = "";
+  syncManagementAccess();
+  $("#create-sprint-form").reset();
+  setManagementStatus($("#create-sprint-form"), "");
+  $("#planning-status").textContent = "";
   clearFilters();
   activityExtra = [];
   activityCursor = null;
@@ -1311,10 +1963,30 @@ document
   .forEach((button) =>
     button.addEventListener("click", () => setView(button.dataset.view)),
   );
-$("#close-detail").addEventListener("click", () => $("#issue-dialog").close());
+const detailWritePending = () => Boolean($("#detail-content form[data-saving='true']"));
+$("#close-detail").addEventListener("click", () => {
+  if (!detailWritePending()) $("#issue-dialog").close();
+});
+$("#issue-dialog").addEventListener("cancel", (event) => {
+  if (detailWritePending()) event.preventDefault();
+});
+$("#detail-content").addEventListener("input", (event) => {
+  const form = event.target.closest("form");
+  if (form) {
+    detailDraft++;
+    form.dataset.dirty = "true";
+  }
+});
+$("#reload-issue").addEventListener("click", () => {
+  if ($("#detail-content form[data-saving]")) return;
+  if ($("#detail-content form[data-dirty]") && !confirm("Discard unsaved edits and reload this issue?")) return;
+  issueActionNotice = "";
+  refreshDetail({ discardEdits: true });
+});
 $("#issue-dialog").addEventListener("click", (event) => {
   if (
     event.target === $("#issue-dialog") &&
+    !detailWritePending() &&
     event.clientX < $("#issue-dialog").getBoundingClientRect().left
   )
     $("#issue-dialog").close();

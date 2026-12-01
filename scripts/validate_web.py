@@ -65,15 +65,20 @@ def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
         field.fill(activity_key)
         page.get_by_role("button", name="Connect to workboard").click()
         expect(page.get_by_role("heading", name="Issue board", exact=True)).to_be_visible(timeout=3000)
+        expect(page.get_by_role("button", name="New issue")).to_have_count(0)
         expect(page.get_by_role("navigation", name="Workspace views")).to_be_visible()
-        expect(page.get_by_label("Project", exact=True)).to_have_value("AG")
-        page.get_by_label("Project", exact=True).select_option("LAB")
+        expect(page.get_by_role("combobox", name="Project", exact=True)).to_have_value("AG")
+        page.get_by_role("combobox", name="Project", exact=True).select_option("LAB")
         expect(page.locator("#breadcrumb")).to_have_text("Research lab")
         expect(page.locator(".issue-card")).to_have_count(1)
         page.locator(".issue-card").click(timeout=3000)
         expect(page.get_by_role("heading", name="Comments & handoffs")).to_be_visible()
         expect(page.locator("#detail-content")).to_contain_text("Activity fixture")
+        expect(page.get_by_role("button", name="Save assignment")).to_have_count(0)
         page.keyboard.press("Escape")
+        page.get_by_role("button", name="Projects & sprints", exact=True).click()
+        expect(page.get_by_role("heading", name="Projects & sprints", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Create project")).to_have_count(0)
         page.get_by_role("button", name="Agents", exact=False).filter(has=page.locator(".nav-count")).click()
         expect(page.get_by_role("heading", name="Agents", exact=True)).to_be_visible()
         page.get_by_role("button", name="Activity", exact=True).click()
@@ -104,6 +109,352 @@ def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
         page.reload()
         expect(field).to_be_visible()
         expect(field).to_have_value("")
+    finally:
+        context.close()
+
+
+def validate_issue_management(browser, origin, agent_key, worker_key, related_key, cli):
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        expect(page.locator("#connection")).to_have_text("Live")
+        create = page.get_by_role("button", name="New issue")
+        expect(create).to_be_visible()
+        create.focus()
+        create.press("Enter")
+        dialog = page.get_by_role("dialog", name="Create issue")
+        title = dialog.get_by_label("Title", exact=True)
+        expect(title).to_be_focused()
+        expect(dialog.get_by_role("combobox", name="Project", exact=True)).to_have_value("AG")
+        expect(dialog.get_by_role("combobox", name="Project", exact=True)).to_be_disabled()
+        expect(dialog.get_by_role("combobox", name="Assignee", exact=True)).to_have_value("")
+        title.fill("Browser-managed fixture")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as written:
+            dialog.get_by_role("button", name="Create issue", exact=True).click()
+        assert written.value.ok, written.value.status
+        key = written.value.json()["key"]
+        expect(dialog).not_to_be_visible()
+        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Browser-managed fixture"
+        page.get_by_role("button", name="Browser-managed fixture").click()
+        issue = page.locator("#issue-dialog")
+        issue.get_by_text("Edit issue", exact=True).click()
+        issue.get_by_label("Title", exact=True).fill("Edited browser fixture")
+        before = cli({"op": "issue_get", "key": key})["issue"]
+        cli({"op": "issue_update", "key": key, "expected_revision": before["revision"], "description": "Updated by a second actor"}, "atlas")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as stale:
+            issue.get_by_role("button", name="Save changes").click()
+        assert stale.value.status == 409
+        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Browser-managed fixture"
+        expect(issue.get_by_label("Title", exact=True)).to_have_value("Edited browser fixture")
+        expect(issue.get_by_role("button", name="Reload issue")).to_be_visible()
+        page.once("dialog", lambda prompt: prompt.accept())
+        issue.get_by_role("button", name="Reload issue").click()
+        expect(issue.locator(".prose").get_by_text("Updated by a second actor", exact=True)).to_be_visible()
+        issue.get_by_text("Edit issue", exact=True).click()
+        issue.get_by_label("Title", exact=True).fill("Edited browser fixture")
+        issue.get_by_role("button", name="Save changes").click()
+        expect(issue.get_by_role("heading", name="Edited browser fixture")).to_be_visible()
+        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Edited browser fixture"
+        issue.get_by_label("Assignee", exact=True).select_option("atlas")
+        issue.get_by_role("button", name="Save assignment").click()
+        expect(issue.get_by_text("Assignment saved.")).to_be_visible()
+        assert cli({"op": "issue_get", "key": key})["issue"]["assignee"] == "atlas"
+        issue.get_by_label("Move to", exact=True).select_option("ready")
+        issue.get_by_role("button", name="Update status").click()
+        expect(issue.get_by_text("Issue status updated.")).to_be_visible()
+        assert cli({"op": "issue_get", "key": key})["issue"]["state"] == "ready"
+        expect(issue.get_by_role("combobox", name="Move to").get_by_role("option", name="Ready", exact=True)).to_have_count(0)
+        issue.get_by_label("Comment", exact=True).fill("Browser fixture handoff")
+        cli({"op": "comment_add", "key": key, "body": "Remote fixture handoff"}, "atlas")
+        with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(f"/api/issues/{key}")):
+            page.locator("#refresh").evaluate("button => button.click()")
+        expect(issue.get_by_text("New activity is available. Finish your edit or reload the issue.")).to_be_visible()
+        expect(issue.get_by_label("Comment", exact=True)).to_have_value("Browser fixture handoff")
+        issue.get_by_role("button", name="Add comment").click()
+        expect(issue.locator(".comment .prose").filter(has_text="Browser fixture handoff")).to_have_text("Browser fixture handoff")
+        comments = cli({"op": "comment_list", "key": key})
+        assert [comment["body"] for comment in comments] == ["Remote fixture handoff", "Browser fixture handoff"]
+        issue.get_by_label("Other issue key").fill(related_key)
+        issue.get_by_label("Relationship", exact=True).select_option("relates_to")
+        issue.get_by_role("button", name="Add relationship").click()
+        remove = issue.get_by_role("button", name=f"Remove relationship with {related_key}")
+        expect(remove).to_be_visible()
+        assert cli({"op": "issue_get", "key": key})["links"] == [
+            {"source": min(key, related_key), "target": max(key, related_key), "kind": "relates_to"}
+        ]
+        page.once("dialog", lambda prompt: prompt.accept())
+        remove.click()
+        expect(remove).to_have_count(0)
+        assert cli({"op": "issue_get", "key": key})["links"] == []
+        issue.get_by_label("Move to", exact=True).select_option("in_progress")
+        issue.get_by_role("button", name="Update status").click()
+        expect(issue.get_by_text("Issue status updated.")).to_be_visible()
+        assert cli({"op": "issue_get", "key": key})["issue"]["state"] == "in_progress"
+
+        with browser.new_context() as worker:
+            worker_page = worker.new_page()
+            worker_page.goto(origin + f"/?project=AG&issue={key}")
+            worker_page.get_by_label("Workboard key", exact=True).fill(worker_key)
+            worker_page.get_by_role("button", name="Connect to workboard").click()
+            worker_issue = worker_page.locator("#issue-dialog")
+            worker_issue.get_by_label("Submission summary").fill("Completed browser fixture work")
+            worker_issue.get_by_label("Evidence reference").fill("test://browser/final")
+            worker_issue.get_by_label("Evidence summary").fill("Verified fixture result")
+            worker_issue.get_by_role("button", name="Submit for review").click()
+            expect(worker_issue.get_by_role("heading", name="Submitted evidence")).to_be_visible()
+            expect(worker_issue.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+        submission = cli({"op": "issue_get", "key": key})["issue"]["submission"]
+        assert submission["actor"] == "atlas"
+        assert submission["evidence"][0]["reference"] == "test://browser/final"
+        expect(issue.get_by_role("heading", name="Submitted evidence")).to_be_visible()
+        issue.get_by_text("Edit issue", exact=True).click()
+        issue.get_by_role("button", name="Save changes").click()
+        expect(issue.get_by_text("No changes to save.", exact=True)).to_be_visible(timeout=2500)
+        issue.get_by_label("Title", exact=True).fill("Proposed edit after submission")
+        with page.expect_event("dialog", timeout=2500) as confirmation:
+            page.once("dialog", lambda prompt: prompt.dismiss())
+            issue.get_by_role("button", name="Save changes").click()
+        assert "clear the current submission" in confirmation.value.message
+        assert cli({"op": "issue_get", "key": key})["issue"]["submission"]["id"] == submission["id"]
+        page.once("dialog", lambda prompt: prompt.accept())
+        issue.locator("#reload-issue").evaluate("button => button.click()")
+        expect(issue.get_by_role("button", name="Save changes")).not_to_be_visible()
+        issue.get_by_label("Review note").fill("Independent browser fixture review")
+        issue.get_by_role("button", name="Approve", exact=True).click()
+        expect(issue.get_by_role("heading", name="Independent review")).to_be_visible()
+        result = cli({"op": "issue_get", "key": key})["issue"]
+        assert result["review"]["submission_id"] == submission["id"]
+        assert result["review"]["actor"] == "coordinator" and result["review"]["approved"]
+        issue.get_by_label("Move to", exact=True).select_option("done")
+        issue.get_by_role("button", name="Update status").click()
+        expect(issue.get_by_label("Move to", exact=True)).to_have_value("backlog")
+        assert cli({"op": "issue_get", "key": key})["issue"]["state"] == "done"
+        # Reassignment is a coordinator override that can stop leased work.
+        page.keyboard.press("Escape")
+        claimed = page.get_by_role("button", name="Coordinate work with atomic issue claims")
+        claimed.click()
+        expect(issue.get_by_label("Assignee", exact=True)).to_have_value("forge")
+        issue.get_by_label("Assignee", exact=True).select_option("atlas")
+        claimed_key = issue.locator("#detail-key").inner_text().split(" / ")[-1]
+        with page.expect_event("dialog", timeout=2500) as confirmation:
+            page.once("dialog", lambda prompt: prompt.dismiss())
+            issue.get_by_role("button", name="Save assignment").click()
+        assert "revoke a claim" in confirmation.value.message
+        claimed_issue = cli({"op": "issue_get", "key": claimed_key})["issue"]
+        assert claimed_issue["assignee"] == "forge" and claimed_issue["lease"] is not None
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        context.close()
+
+
+def validate_management_readback(browser, origin, agent_key, cli):
+    issue = cli({"op": "issue_create", "project": "AG", "kind": "task", "title": "Browser readback fixture"})
+    key = issue["key"]
+    for i in range(102):
+        cli({"op": "comment_add", "key": key, "body": f"Fixture comment {i}"})
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.goto(origin + f"/?project=AG&issue={key}")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        dialog = page.locator("#issue-dialog")
+        comment = dialog.get_by_label("Comment", exact=True)
+        comment.fill("Pending comment draft")
+        dialog.get_by_role("button", name="Load earlier comments").click()
+        expect(dialog.locator(".comment .prose").get_by_text("Fixture comment 0", exact=True)).to_be_visible()
+        expect(comment).to_have_value("Pending comment draft", timeout=2500)
+
+        commands = "**/api/commands"
+        attempted = []
+
+        def drop_ack(route):
+            attempted.append(route.request.headers["idempotency-key"])
+            assert route.fetch().ok  # The real server already stored the comment.
+            route.abort()
+
+        page.route(commands, drop_ack, times=1)
+        dialog.get_by_role("button", name="Add comment").click()
+        expect(dialog.get_by_text("The result is unknown.", exact=False).first).to_be_visible()
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Browser readback fixture").click()
+        comment.fill("Pending comment draft")
+
+        def record_retry(route):
+            attempted.append(route.request.headers["idempotency-key"])
+            route.continue_()
+
+        page.route(commands, record_retry, times=1)
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as retry:
+            dialog.get_by_role("button", name="Add comment").click()
+        assert retry.value.headers.get("idempotent-replayed") == "true"
+        assert len(attempted) == 2 and attempted[0] == attempted[1]
+        expect(comment).to_have_value("")
+        def persisted_count(body):
+            return sum(c["body"] == body for c in cli({"op": "comment_list", "key": key, "limit": 200}))
+
+        assert persisted_count("Pending comment draft") == 1
+
+        # A new edit made after confirming a reload must survive that reload's response.
+        # Intercept only the browser's request; the actual response is from Workboard.
+        issue_url = f"**/api/issues/{key}"
+        comment.fill("Draft to discard")
+        cli({"op": "comment_add", "key": key, "body": "Updated during reload"})
+        with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(f"/api/issues/{key}")):
+            page.locator("#refresh").evaluate("button => button.click()")
+        reload_issue = dialog.get_by_role("button", name="Reload issue")
+        expect(reload_issue).to_be_visible()
+
+        def finish_reload_after_edit(route):
+            response = route.fetch()
+            comment.fill("New draft during reload")
+            route.fulfill(response=response)
+
+        page.route(issue_url, finish_reload_after_edit, times=1)
+        page.once("dialog", lambda prompt: prompt.accept())
+        with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith(f"/api/issues/{key}")):
+            reload_issue.click()
+        expect(comment).to_have_value("New draft during reload")
+        expect(reload_issue).to_be_visible()
+
+        page.route(issue_url, lambda route: route.fulfill(status=503, json={}), times=1)
+        comment.fill("Acknowledged comment")
+        dialog.get_by_role("button", name="Add comment").click()
+        expect(dialog.get_by_text("Comment added.", exact=True).first).to_be_visible()
+        expect(comment).to_have_value("")
+        assert persisted_count("Acknowledged comment") == 1
+
+    with browser.new_context() as context:
+        page = context.new_page()
+        script_errors = []
+        page.on("pageerror", lambda error: script_errors.append(str(error)))
+        page.add_init_script(f"sessionStorage.setItem('workboard-key', {json.dumps(agent_key)})")
+        page.route("**/api/session", lambda route: route.fulfill(status=503, json={}), times=1)
+        with page.expect_response(lambda response: response.url.endswith("/api/session")) as lookup:
+            page.goto(origin + "/?project=AG")
+        assert lookup.value.status == 503
+        try:
+            expect(page.locator("#connection")).to_have_text("Live")
+        except AssertionError as error:
+            raise AssertionError(f"Initial read failed: {script_errors}; {page.locator('#error').text_content()}") from error
+        page.get_by_role("button", name="Refresh workspace", exact=True).click()
+        expect(page.get_by_role("button", name="New issue")).to_be_visible(timeout=2500)
+
+
+def validate_viewer_is_read_only(browser, origin, viewer_key):
+    context = browser.new_context(viewport={"width": 1440, "height": 1000})
+    try:
+        page = context.new_page()
+        page.goto(origin)
+        field = page.locator("#auth-form input[type=password]")
+        expect(field).to_be_visible()
+        field.fill(viewer_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        expect(page.locator("#auth-dialog")).not_to_be_visible()
+        expect(page.locator("#connection")).to_have_text("Live")
+        expect(page.get_by_role("button", name="New issue")).to_have_count(0)
+        page.get_by_role("button", name="Projects & sprints", exact=True).click()
+        expect(page.get_by_role("heading", name="Projects & sprints", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Create project")).to_have_count(0)
+        assert page.evaluate("sessionStorage.getItem('workboard-key')") is None
+        role = page.evaluate("""async (key) => {
+          const response = await fetch('/api/session', {
+            headers: { Authorization: `Bearer ${key}` }
+          });
+          return (await response.json()).role;
+        }""", viewer_key)
+        assert role == "board_viewer", role
+        status = page.evaluate("""async (key) => {
+          const response = await fetch('/api/commands', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+              'Idempotency-Key': 'viewer-read-only-validation'
+            },
+            body: JSON.stringify({ op: 'issue_create', project: 'AG', kind: 'task', title: 'must not be created' })
+          });
+          return response.status;
+        }""", viewer_key)
+        assert status in (401, 403), f"read-only viewer command status: {status}"
+    finally:
+        context.close()
+
+
+def validate_project_planning(browser, origin, agent_key, cli):
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin)
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Projects & sprints", exact=True).click(timeout=5000)
+        project = page.get_by_role("form", name="New project")
+        project.get_by_label("Project key").fill("PLAN")
+        project.get_by_label("Project name").fill("Browser planning fixture")
+        project.get_by_role("button", name="Create project").click()
+        expect(page.get_by_role("combobox", name="Project", exact=True)).to_have_value("PLAN")
+        assert any(p["name"] == "Browser planning fixture" for p in cli({"op": "project_list"}))
+        sprint = page.get_by_role("form", name="New sprint")
+        sprint.get_by_label("Sprint name").fill("Browser sprint")
+        sprint.get_by_role("button", name="Create sprint").click()
+        expect(page.get_by_role("heading", name="Browser sprint", exact=True)).to_be_visible()
+        row = page.get_by_role("article", name="Browser sprint")
+        row.get_by_role("button", name="Start sprint").click()
+        expect(row.get_by_text("Active", exact=True)).to_be_visible()
+        page.locator('[data-view="board"]').click()
+        page.get_by_role("button", name="New issue").click()
+        issue_form = page.get_by_role("dialog", name="Create issue")
+        issue_form.get_by_label("Title", exact=True).fill("Planned browser work")
+        issue_form.get_by_role("combobox", name="Sprint", exact=True).select_option(label="Browser sprint · active")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as planned:
+            issue_form.get_by_role("button", name="Create issue", exact=True).click()
+        assert planned.value.ok
+        planned_key = planned.value.json()["key"]
+        assigned_sprint = cli({"op": "issue_get", "key": planned_key})["issue"]["sprint"]
+        assert assigned_sprint
+        # A project overview can lag the independently fetched issue detail.
+        # Model only that read skew; save via the real server and verify the DB.
+        with browser.new_context() as stale_overview:
+            edit_page = stale_overview.new_page()
+
+            def without_sprint(route):
+                response = route.fetch()
+                data = response.json()
+                data["sprints"] = [s for s in data["sprints"] if s["id"] != assigned_sprint]
+                route.fulfill(response=response, json=data)
+
+            edit_page.route("**/api/overview?project=PLAN", without_sprint)
+            edit_page.goto(origin + f"/?project=PLAN&issue={planned_key}")
+            edit_page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            edit_page.get_by_role("button", name="Connect to workboard").click()
+            stale_issue = edit_page.locator("#issue-dialog")
+            stale_issue.get_by_text("Edit issue", exact=True).click()
+            stale_issue.get_by_label("Description", exact=True).fill("Edited with a lagging overview")
+            with edit_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as saved:
+                stale_issue.get_by_role("button", name="Save changes").click()
+            assert saved.value.ok
+            stored = cli({"op": "issue_get", "key": planned_key})["issue"]
+            assert stored["description"] == "Edited with a lagging overview"
+            assert stored["sprint"] == assigned_sprint
+        page.get_by_role("button", name="Projects & sprints", exact=True).click()
+        expect(row.get_by_role("button", name="Complete sprint")).to_be_disabled()
+        row.get_by_role("button", name="View issues in sprint").click()
+        page.get_by_role("button", name="Planned browser work").click()
+        issue = page.locator("#issue-dialog")
+        issue.get_by_text("Edit issue", exact=True).click()
+        issue.get_by_role("combobox", name="Sprint", exact=True).select_option("")
+        issue.get_by_role("button", name="Save changes").click()
+        expect(issue.get_by_text("Issue details saved.")).to_be_visible()
+        assert cli({"op": "issue_get", "key": planned_key})["issue"]["sprint"] is None
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Projects & sprints", exact=True).click()
+        row.get_by_role("button", name="Complete sprint").click()
+        expect(row.get_by_text("Completed", exact=True)).to_be_visible()
+        assert cli({"op": "sprint_list", "project": "PLAN"})[0]["state"] == "completed"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         context.close()
 
@@ -155,7 +506,12 @@ def validate(binary, screenshots, chromium):
         injection = create("bug", "<img src=x onerror=alert('xss')>", description="<script>alert('unsafe')</script>")
         cli({"op": "link_add", "source": ready["key"], "target": bug["key"], "kind": "blocks"})
         activity_key = "wba_" + secrets.token_hex(32)
-        env = {**os.environ, "WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256": hashlib.sha256(activity_key.encode()).hexdigest()}
+        viewer_key = "wbv_" + secrets.token_hex(32)
+        env = {
+            **os.environ,
+            "WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256": hashlib.sha256(activity_key.encode()).hexdigest(),
+            "WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256": hashlib.sha256(viewer_key.encode()).hexdigest(),
+        }
         process = subprocess.Popen([str(binary), "--db", str(database), "web", "--listen", os.environ.get("WORKBOARD_TEST_LISTEN", "127.0.0.1:0")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         lines = queue.Queue()
         def read_lines():
@@ -305,9 +661,9 @@ def validate(binary, screenshots, chromium):
                 page.get_by_role("searchbox", name="Search issues").fill("nothing-matches-10487")
                 expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
                 page.get_by_role("button", name="Clear filters").click()
-                page.get_by_label("Project", exact=True).select_option("LAB")
+                page.get_by_role("combobox", name="Project", exact=True).select_option("LAB")
                 expect(page.get_by_role("heading", name="A little quiet. Ready for what’s next.")).to_be_visible()
-                page.get_by_label("Project", exact=True).select_option("AG")
+                page.get_by_role("combobox", name="Project", exact=True).select_option("AG")
                 expect(page.locator(".issue-card")).to_have_count(9)
                 # Rendering hostile issue text must not interpret markup or script.
                 assert page.locator("img[src=x]").count() == 0
@@ -353,8 +709,14 @@ def validate(binary, screenshots, chromium):
                     cli({"op": "comment_add", "key": issue_keys[i % 2], "body": f"Private fixture comment {i}"},
                         "forge" if i % 2 == 0 else "atlas")
                 validate_activity_sign_in(browser, origin, activity_key, issue_keys)
+                management_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Browser management fixture"})
+                worker_key = cli({"op": "api_key_create", "agent": "atlas", "label": "Browser work submission fixture"})
+                validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
+                validate_management_readback(browser, origin, management_key["api_key"], cli)
+                validate_project_planning(browser, origin, management_key["api_key"], cli)
+                validate_viewer_is_read_only(browser, origin, viewer_key)
                 browser.close()
-            print("PASS: real Chromium login, keyboard navigation and focus treatment, contrast, responsive sidebar/board, key rejection/revocation, project switching, filters, issue detail, agents, all-agent activity sign-in and pagination, live CLI updates, XSS-safe text, mobile layout and sign-out")
+            print("PASS: Chromium desktop and mobile Workboard; project and sprint planning, issue creation and editing, stale revision rejection and live drafts, relationships, assignment, comments, worker submission and independent review, board and activity access, keyboard, layout, and sign-out")
         finally:
             process.terminate()
             try:

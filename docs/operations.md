@@ -178,8 +178,11 @@ reconnect and reconcile state before retrying work.
 requires `Authorization: Bearer <api_key>` for an active registered agent. Missing,
 invalid and revoked keys return 401. The key determines the actor for mutations.
 Keys grant board-wide coordination access in the trusted agent pool, not only
-access to assigned issues. The browser UI is read-only, but an agent key permits
-API mutations. Local DB/CLI/MCP operator access remains trusted by OS permissions.
+access to assigned issues. The web workspace uses those same commands for project
+and sprint planning, issue edits and transitions, assignment, comments, links,
+evidence submission for unleased work, and independent review. Viewer and activity
+administrator keys are read-only and cannot use `/api/commands`. Local DB/CLI/MCP
+operator access remains trusted by OS permissions.
 
 | Endpoint | Behavior |
 | --- | --- |
