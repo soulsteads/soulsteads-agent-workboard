@@ -102,8 +102,9 @@ fn event(
     actor: &str,
     issue: Option<&str>,
     action: &str,
-    data: Value,
+    mut data: Value,
 ) -> Result<()> {
+    redact_leases(&mut data);
     tx.execute(
         "INSERT INTO events(issue,actor,action,data,created_at) VALUES(?1,?2,?3,?4,?5)",
         params![issue, actor, action, encode(&data)?, now()],
@@ -114,9 +115,38 @@ fn save(tx: &Connection, actor: &str, issue: &mut Issue, action: &str) -> Result
     issue.revision += 1;
     issue.updated_at = now();
     put(tx, "issues", &issue.key, issue)?;
-    let v = serde_json::to_value(&issue)?;
-    event(tx, actor, Some(&issue.key), action, v.clone())?;
-    Ok(v)
+    let response = serde_json::to_value(&issue)?;
+    event(tx, actor, Some(&issue.key), action, response.clone())?;
+    Ok(response)
+}
+
+/// Do not carry credentials into general query or mutation results. The only
+/// exceptions are the initial claim handoff and a direct read by its live owner.
+fn command_projection(mut result: Value, command: &Command, actor: &str) -> Value {
+    let allowed = match command {
+        Command::IssueClaim { .. } => Some("claimed"),
+        Command::IssueGet { .. } => Some("issue"),
+        _ => None,
+    };
+    let token = allowed.and_then(|field| {
+        let issue = result.get(field)?;
+        if issue["assignee"].as_str() == Some(actor)
+            && issue["lease"]["expires_at"]
+                .as_i64()
+                .is_some_and(|expires| expires > now())
+        {
+            issue["lease"]["token"]
+                .as_str()
+                .map(|token| (field, token.to_owned()))
+        } else {
+            None
+        }
+    });
+    redact_leases(&mut result);
+    if let Some((field, token)) = token {
+        result[field]["lease"]["token"] = json!(token);
+    }
+    result
 }
 fn revision(issue: &Issue, expected: i64) -> Result<()> {
     if issue.revision != expected {
@@ -317,7 +347,8 @@ impl Store {
             .filter(|s| Some(&s.project) == selected.as_ref())
             .collect();
         let activity = observation_events(&tx, selected.as_deref(), None, None)?;
-        let value = json!({"projects":projects,"project":selected,"agents":all::<Agent>(&tx,"agents")?,"issues":issues,"sprints":sprints,"activity":activity,"server_time":now()});
+        let mut value = json!({"projects":projects,"project":selected,"agents":all::<Agent>(&tx,"agents")?,"issues":issues,"sprints":sprints,"activity":activity,"server_time":now()});
+        redact_leases(&mut value);
         tx.commit()?;
         Ok(value)
     }
@@ -326,6 +357,7 @@ impl Store {
         let mut context = execute(&tx, "observer", Command::IssueGet { key: key.into() })?;
         context["comments"] = observation_comments(&tx, key, None)?;
         context["activity"] = observation_events(&tx, None, Some(key), None)?;
+        redact_leases(&mut context);
         tx.commit()?;
         Ok(context)
     }
@@ -384,7 +416,8 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = execute(&tx, actor, command)?;
+        let projection = command.clone();
+        let result = command_projection(execute(&tx, actor, command)?, &projection, actor);
         tx.commit()?;
         Ok(result)
     }
@@ -393,7 +426,8 @@ impl Store {
     /// the board; the same key with a different command is a conflict. The record
     /// commits atomically with the mutation, so a crash can never leave one without
     /// the other. Administrative commands are excluded because their results carry
-    /// secrets that must not be stored for replay.
+    /// secrets that must not be stored for replay. A claim replay preserves the
+    /// original outcome but omits the token, which the current owner can reread.
     pub fn execute_idempotent(
         &mut self,
         actor: &str,
@@ -430,16 +464,21 @@ impl Store {
                     "idempotency key was already used with a different command",
                 ));
             }
-            return Ok((serde_json::from_str(&response)?, true));
+            let mut response = serde_json::from_str(&response)?;
+            redact_leases(&mut response);
+            return Ok((response, true));
         }
-        let result = execute(&tx, actor, command)?;
+        let projection = command.clone();
+        let result = command_projection(execute(&tx, actor, command)?, &projection, actor);
+        let mut stored_response = result.clone();
+        redact_leases(&mut stored_response);
         tx.execute(
             "DELETE FROM idempotency WHERE created_at<=?1 OR (actor=?2 AND key=?3)",
             params![now() - IDEMPOTENCY_TTL, actor, key],
         )?;
         tx.execute(
             "INSERT INTO idempotency(actor,key,request_hash,response,created_at) VALUES(?1,?2,?3,?4,?5)",
-            params![actor, key, hash, encode(&result)?, now()],
+            params![actor, key, hash, encode(&stored_response)?, now()],
         )?;
         tx.commit()?;
         Ok((result, false))
@@ -1614,6 +1653,7 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
                 i.state = State::Ready;
                 save(tx, actor, &mut i, "claim_expired")?;
             }
+
             let mut selected = None;
             for i in filtered(
                 tx,
@@ -1641,7 +1681,9 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
                 token: uuid::Uuid::new_v4().to_string(),
                 expires_at: now() + seconds,
             });
-            Ok(json!({"claimed":save(tx,actor,&mut i,"issue_claimed")?}))
+            Ok(json!({
+                "claimed": save(tx, actor, &mut i, "issue_claimed")?
+            }))
         }
         IssueHeartbeat {
             key,
@@ -1804,12 +1846,14 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
             let mut events = vec![];
             for r in rows {
                 let (id, issue, actor, action, data, created_at) = r?;
+                let mut payload: Value = serde_json::from_str(&data)?;
+                redact_leases(&mut payload);
                 events.push(Event {
                     id,
                     issue,
                     actor,
                     action,
-                    data: serde_json::from_str(&data)?,
+                    data: payload,
                     created_at,
                 });
             }
@@ -1977,12 +2021,14 @@ fn events_forward(
     let mut events = vec![];
     for row in rows {
         let (id, issue, actor, action, data, created_at) = row?;
+        let mut payload: Value = serde_json::from_str(&data)?;
+        redact_leases(&mut payload);
         events.push(Event {
             id,
             issue,
             actor,
             action,
-            data: serde_json::from_str(&data)?,
+            data: payload,
             created_at,
         });
     }
@@ -2016,12 +2062,14 @@ fn observation_events(
     let mut items = Vec::new();
     for row in rows {
         let (id, issue, actor, action, data, created_at) = row?;
+        let mut payload: Value = serde_json::from_str(&data)?;
+        redact_leases(&mut payload);
         items.push(Event {
             id,
             issue,
             actor,
             action,
-            data: serde_json::from_str(&data)?,
+            data: payload,
             created_at,
         });
     }

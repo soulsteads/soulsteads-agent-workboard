@@ -1,5 +1,5 @@
 //! MCP stdio transport: one JSON-RPC message per line, no stdout diagnostics.
-use crate::{Command, Store};
+use crate::{Command, Store, redact_leases};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
@@ -344,7 +344,10 @@ impl Server {
                     return Some(resource_not_found(id, modern, uri, "resource not found"));
                 };
                 match self.store.execute(&self.actor, c) {
-                    Ok(v) => resource(uri, v),
+                    Ok(mut v) => {
+                        redact_leases(&mut v);
+                        resource(uri, v)
+                    }
                     Err(e) if e.code() == "not_found" => {
                         return Some(resource_not_found(id, modern, uri, &e.to_string()));
                     }
