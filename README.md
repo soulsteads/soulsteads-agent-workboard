@@ -36,8 +36,8 @@ has the commands.
 
 ## Guides
 
-- [Getting started](docs/getting-started.md) — releases, source builds, the local dashboard, containers, and packages
-- [Agent access](docs/agent-access.md) — work loop, CLI, MCP, HTTP, and retry discipline
+- [Getting started](docs/getting-started.md) — releases, source builds, the local dashboard, containers, and <a name="debian-package"></a>[Debian packaging](docs/getting-started.md#build-a-debian-package)
+- [Agent access](docs/agent-access.md) — work loop, <a name="json-cli"></a>[JSON CLI](docs/agent-access.md#json-cli), <a name="mcp"></a>[MCP](docs/agent-access.md#mcp), HTTP, and retry discipline
 - [Operating the board](docs/operating.md) — deployment, backup, dashboard roles, keys, and webhooks
 - [Command reference](docs/operations.md) — complete command contract, lifecycle rules, HTTP endpoints, and errors
 - [Architecture](docs/ARCHITECTURE.md) · [Validation](docs/validation.md) · [Screenshot guide](docs/screenshots/README.md)
