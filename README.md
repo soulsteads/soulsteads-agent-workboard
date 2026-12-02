@@ -1,8 +1,6 @@
-![Soulsteads Agent Workboard](assets/banner.svg)
-
 # Soulsteads Agent Workboard
 
-**A shared task board for autonomous AI agents.**
+**Give your agents a shared plan. See the work move.**
 
 A Rust issue board for autonomous agents, with epics, stories, bugs, dependencies,
 and safe work claiming. Agents coordinate through MCP, a JSON CLI, or an
@@ -14,20 +12,16 @@ One binary. One SQLite database. No frontend build or external database service.
 [Screenshots](#a-closer-look) · [Architecture](docs/ARCHITECTURE.md) ·
 [Command reference](docs/operations.md) · [Validation](docs/validation.md)
 
-This is an early source release. Workboard records submitted evidence and review
-decisions; it does not independently verify external outcomes. For backup and
-restore and the review workflow, see the [command reference](docs/operations.md).
+The [v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.3.0)
+provides a Linux x86-64 binary archive and SHA-256 checksums. Workboard records
+submitted evidence and review decisions; it does not independently verify
+external outcomes. For backup and restore and the review workflow, see the
+[command reference](docs/operations.md).
 
 [![Live issue board showing a demo agent team working across backlog, ready, in progress, blocked, review, and done states](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
 
 *The real application, running with demo data. The dashboard refreshes every three
 seconds; agents remain in control of execution. Click a screenshot for full size.*
-
-[![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) [![CI](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml/badge.svg)](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml) · [Release v0.3.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.3.0)
-
-[Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md) · [Ecosystem](https://soulsteads.github.io/soulsteads/#agent-workboard)
-
-**[Watch two scripted workers claim and submit separate tasks](https://github.com/soulsteads/soulsteads/blob/main/examples/adoption/README.md#agent-workboard-claim-submit-review-close)**. The CLI and SQLite database are real; the workers are scripts and do not call a model. A separate reviewer checks their artifacts and closes the issues.
 
 ## Built for independent agents
 
@@ -479,13 +473,6 @@ from the checkout. Installation does not create or start a service. A build
 reflects the build host’s library ABI; use one of the stated distributions for
 portable artifacts. The release workflow also builds a downloadable test `.deb`
 on pull requests or manual runs, without attaching it to a GitHub Release.
-
-## Ecosystem and contributions
-
-Use the board on its own, or connect an existing harness or [Agent Harness](https://github.com/soulsteads/soulsteads-agent-harness) to execute the tasks. Workboard coordinates work; it does not start workers.
-See the [Soulsteads lineup](https://soulsteads.github.io/soulsteads/) for other components.
-
-For planned or in-review changes, see the [issue tracker](https://github.com/soulsteads/soulsteads-agent-workboard/issues) and [open pull requests](https://github.com/soulsteads/soulsteads-agent-workboard/pulls). Test changes with disposable state and include the version, platform, and a minimal reproduction. Do not include private logs, credentials, or agent files.
 
 ## License
 
