@@ -1,6 +1,29 @@
 # Changelog
 
-## 0.3.0 (proposed)
+## 0.4.0 (unreleased)
+
+Changes since [v0.3.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.3.0).
+
+### Added
+
+- Manage projects, sprints, and issues from the web workspace with an active
+  agent key. Submit evidence and record an independent review for unleased work.
+- Sign in with a read-only dashboard key. Activity administrators can also browse
+  the workspace and see activity across projects without using an agent identity.
+- Support MCP `2026-07-28` over stdio with per-request metadata and client
+  discovery, while retaining the legacy initialization handshake.
+- Build an amd64 Debian package for local installation. The release workflow
+  provides the `.deb` as a test artifact on pull requests and manual runs;
+  published releases get the Linux x86-64 archive and checksums.
+
+### Changed
+
+- Refresh the web dashboard with the original dark teal sidebar and a matching
+  header. The new README screenshots use a disposable workspace and exercise
+  the real submission and review workflow.
+- Clarify that project search keys are case-sensitive.
+
+## 0.3.0
 
 Changes since [`v0.1.0`](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.1.0), whose peeled commit is [`f11ca5b`](https://github.com/soulsteads/soulsteads-agent-workboard/commit/f11ca5bce1f9ffdaa767c440a21dd419521d5d16). The prior 0.2.0 entry was a draft, not a published release.
 

@@ -545,12 +545,15 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-dialog")).not_to_be_visible()
                 expect(page.locator(".issue-card")).to_have_count(8)
                 expect(page.locator("#connection")).to_have_text("Live")
-                # The shipped surface is a bright operator workspace with a fixed desktop
-                # sidebar, an indigo selected state, and enough contrast for status text.
+                # Keep the sidebar and header on the same teal palette, with a light workspace.
                 expect(page.locator("body")).to_have_css("background-color", "rgb(245, 247, 251)")
-                expect(page.locator(".topbar")).to_have_css("background-color", "rgb(20, 33, 58)")
-                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(238, 237, 255)")
-                expect(page.locator(".nav-item.selected")).to_have_css("color", "rgb(20, 33, 58)")
+                chrome_background = "rgb(25, 43, 48)"
+                sidebar = page.locator(".sidebar")
+                expect(sidebar).to_have_css("background-color", chrome_background)
+                topbar = page.locator(".topbar")
+                expect(topbar).to_have_css("background-color", chrome_background)
+                expect(page.locator("#page-title")).to_have_css("color", chrome_background)
+                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(53, 69, 72)")
                 assert page.locator(".sidebar").bounding_box()["width"] >= 220
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "desktop page overflows"
                 colors = page.evaluate("""() => {
@@ -565,8 +568,18 @@ def validate(binary, screenshots, chromium):
                 }""")
                 assert contrast_ratio(colors["selectedForeground"], colors["selectedBackground"]) >= 4.5
                 assert contrast_ratio(colors["actionForeground"], colors["actionBackground"]) >= 4.5
+                for surface, selectors in (
+                    (sidebar, (
+                        ".brand", ".brand-caption", ".workspace-label",
+                        ".nav-item:not(.selected)", ".sidebar-bottom small", ".read-only",
+                    )),
+                    (topbar, (".breadcrumb", ".breadcrumb strong", "#connection", "#sign-out", "#refresh")),
+                ):
+                    for selector in selectors:
+                        foreground = surface.locator(selector).first.evaluate("el => getComputedStyle(el).color")
+                        assert contrast_ratio(foreground, chrome_background) >= 4.5, selector
                 # A keyboard user must see a focus outline against the dark topbar, not
-                # merely the indigo outline that works on the light sidebar.
+                # merely the indigo outline used on the light workspace.
                 sign_out = page.locator("#sign-out")
                 refresh = page.locator("#refresh")
                 sign_out.focus()
@@ -603,7 +616,7 @@ def validate(binary, screenshots, chromium):
                 assert contrast_ratio(forced_focus["color"], forced_focus["background"]) >= 3, forced_focus
                 page.emulate_media(forced_colors="none")
                 # Keyboard activation is the same functional path as pointer navigation,
-                # and uses the visible indigo focus treatment rather than color alone.
+                # and has a visible outline against the dark sidebar.
                 board_nav = page.get_by_role("button", name="Issue board", exact=False)
                 board_nav.focus()
                 page.keyboard.press("Tab")
@@ -612,7 +625,8 @@ def validate(binary, screenshots, chromium):
                     const style = getComputedStyle(document.activeElement);
                     return { color: style.outlineColor, width: style.outlineWidth, offset: style.outlineOffset };
                 }""")
-                assert focus == {"color": "rgb(67, 56, 202)", "width": "3px", "offset": "3px"}, focus
+                assert focus["width"] == "3px" and focus["offset"] == "3px", focus
+                assert contrast_ratio(focus["color"], chrome_background) >= 3, focus
                 page.keyboard.press("Enter")
                 expect(page.get_by_role("heading", name="Agents", exact=True)).to_be_visible()
                 board_nav.focus()
@@ -679,6 +693,8 @@ def validate(binary, screenshots, chromium):
                 page.set_viewport_size({"width": 320, "height": 844})
                 expect(page.locator(".sidebar")).to_be_visible()
                 expect(page.locator(".sidebar")).to_have_css("position", "static")
+                expect(sidebar).to_have_css("background-color", chrome_background)
+                expect(topbar).to_have_css("background-color", chrome_background)
                 expect(page.locator(".sidebar nav")).to_have_css("display", "flex")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "320px page overflows"
                 assert page.locator(".board").evaluate("board => board.scrollWidth > board.clientWidth"), "board lost its local horizontal scroll"

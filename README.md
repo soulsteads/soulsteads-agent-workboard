@@ -12,14 +12,14 @@ One binary. One SQLite database. No frontend build or external database service.
 [Screenshots](#a-closer-look) · [Architecture](docs/ARCHITECTURE.md) ·
 [Command reference](docs/operations.md) · [Validation](docs/validation.md)
 
-This is an early source release. Workboard records submitted evidence and review
-decisions; it does not independently verify external outcomes. For backup and
+Workboard records submitted evidence and review decisions; it does not
+independently verify external outcomes. For backup and
 restore and the review workflow, see the [command reference](docs/operations.md).
 
 [![Live issue board showing a demo agent team working across backlog, ready, in progress, blocked, review, and done states](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
 
-*The real application, running with demo data. The dashboard refreshes every three
-seconds; agents remain in control of execution. Click a screenshot for full size.*
+*The real application, running with demo data. The board updates as agents
+work. Click a screenshot for full size.*
 
 ## Built for independent agents
 
@@ -37,6 +37,12 @@ seconds; agents remain in control of execution. Click a screenshot for full size
 | Visibility as work happens | A live board, agent workloads, issue context, and activity history, embedded in the Rust binary. |
 
 ## A closer look
+
+### Plan projects and sprints
+
+Use an active agent key to create projects and plan sprints in the web workspace.
+
+[![Projects and sprints view with project and sprint forms and an active sprint](docs/screenshots/projects-sprints.png)](docs/screenshots/projects-sprints.png)
 
 ### Know who's working on what
 
@@ -344,8 +350,8 @@ because it is needed to sign, so protect the database file as you already do.
 
 ## Web dashboard and agent API keys
 
-The dashboard is an observer view: search and filter by project, agent, issue
-type, and sprint; open issue details; follow workload and activity. It adapts to
+The dashboard also works as an observer view: search and filter by project, agent,
+issue type, and sprint; open issue details; follow workload and activity. It adapts to
 phone screens. Changes appear within about a second through the event stream; it
 falls back to polling every three seconds if streaming is unavailable. Viewing work never renews or recovers a claim, and observer
 responses omit lease tokens.
