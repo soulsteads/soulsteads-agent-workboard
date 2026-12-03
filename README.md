@@ -476,8 +476,9 @@ The package installs `soulsteads-workboard` under `/usr/bin` and preserves the r
 license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`
 from the checkout. Installation does not create or start a service. A build
 reflects the build host’s library ABI; use one of the stated distributions for
-portable artifacts. The release workflow also builds a downloadable test `.deb`
-on pull requests or manual runs, without attaching it to a GitHub Release.
+portable artifacts. Published releases include an amd64 `.deb`, the Linux
+x86-64 archive, and checksums. Pull requests and manual runs provide the `.deb`
+as a CI artifact without publishing a release.
 
 ## License
 
