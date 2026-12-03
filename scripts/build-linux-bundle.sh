@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the production GNU/Linux executable and its release notices in scratch.
+# Build the native GNU/Linux bundle in scratch and print its directory.
 set -euo pipefail
 if (( $# != 1 )); then
   echo "Usage: $0 EXISTING_SCRATCH_DIRECTORY" >&2
@@ -7,16 +7,21 @@ if (( $# != 1 )); then
 fi
 RUNNER_TEMP=$(realpath -- "$1")
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-bundle='soulsteads-agent-workboard-linux-x86_64'
+arch=$(uname -m)
+case "$arch" in
+  x86_64|aarch64) target="$arch-unknown-linux-gnu" ;;
+  *) printf 'Unsupported release architecture: %s\n' "$arch" >&2; exit 1 ;;
+esac
+bundle="soulsteads-agent-workboard-linux-$arch"
 mkdir "$RUNNER_TEMP/$bundle"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$RUNNER_TEMP/release-target}"
 export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=debuginfo
 # Ubuntu 24.04 GNU/Linux build; do not include dev/test executables.
-cargo +1.100.0 build --release --locked --target x86_64-unknown-linux-gnu --bin soulsteads-workboard
-install -m 0755 "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/soulsteads-workboard" "$RUNNER_TEMP/$bundle/soulsteads-workboard"
+cargo +1.100.0 build --release --locked --target "$target" --bin soulsteads-workboard >&2
+install -m 0755 "$CARGO_TARGET_DIR/$target/release/soulsteads-workboard" "$RUNNER_TEMP/$bundle/soulsteads-workboard"
 install -m 0644 LICENSE NOTICE "$RUNNER_TEMP/$bundle/"
 "$RUNNER_TEMP/$bundle/soulsteads-workboard" --help > /dev/null
-cargo +1.100.0 metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu > "$RUNNER_TEMP/cargo-metadata.json"
+cargo +1.100.0 metadata --format-version 1 --locked --filter-platform "$target" > "$RUNNER_TEMP/cargo-metadata.json"
 python3 - "$RUNNER_TEMP/cargo-metadata.json" "$RUNNER_TEMP/$bundle" <<'PY'
 import json
 from pathlib import Path
@@ -66,3 +71,4 @@ for package in sorted(selected - {root}):
     rows.append(f"{target.name}\t{pkg['license'] or 'See packaged license file'}\t{', '.join(copied)}\n")
 (notices / 'INDEX.tsv').write_text('Crate\tDeclared license\tFiles supplied by the crate\n' + ''.join(rows))
 PY
+printf '%s\n' "$RUNNER_TEMP/$bundle"

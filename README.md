@@ -464,8 +464,8 @@ lint, test, SDK, and browser checks.
 
 ## Debian package
 
-Build an amd64 `.deb` from a Git checkout on Debian 13 or Ubuntu 24.04. Install
-`build-essential`, `binutils`, `pkg-config`, `cmake`, `libssl-dev`, `dpkg`,
+Build a native amd64 or arm64 `.deb` from a Git checkout on Debian 13 or Ubuntu
+24.04. Install `build-essential`, `binutils`, `pkg-config`, `cmake`, `libssl-dev`, `dpkg`,
 `python3` (3.11 or newer), and Rust 1.100.0 via `rustup`.
 
 ```sh
@@ -476,9 +476,10 @@ The package installs `soulsteads-workboard` under `/usr/bin` and preserves the r
 license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`
 from the checkout. Installation does not create or start a service. A build
 reflects the build host’s library ABI; use one of the stated distributions for
-portable artifacts. Published releases include an amd64 `.deb`, the Linux
-x86-64 archive, and checksums. Pull requests and manual runs provide the `.deb`
-as a CI artifact without publishing a release.
+portable artifacts. Published releases include `.deb` packages and Linux archives
+for amd64 (x86-64) and arm64 (64-bit ARM), with one `SHA256SUMS` file. Pull requests
+and manual runs provide both `.deb` files as CI artifacts without publishing a
+release. Choose the package that matches `dpkg --print-architecture`.
 
 ## License
 
