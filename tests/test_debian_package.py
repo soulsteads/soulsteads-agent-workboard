@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ EXTRA = []
 )
 class DebianPackageTests(unittest.TestCase):
     def setUp(self):
+        self.native_arch = subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip()
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.bundle = self.root / 'bundle'
         self.bundle.mkdir()
@@ -43,8 +45,8 @@ class DebianPackageTests(unittest.TestCase):
         script = ROOT / 'scripts/package-deb.py'
         package = self.build_package(self.pack_command(script, root / 'output'))
         version = subprocess.check_output(['dpkg-deb', '-f', package, 'Version'], text=True).strip()
-        self.assertEqual(package.name, f'{PACKAGE}_{version}_amd64.deb')
-        self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', package, 'Architecture'], text=True).strip(), 'amd64')
+        self.assertEqual(package.name, f'{PACKAGE}_{version}_{self.native_arch}.deb')
+        self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', package, 'Architecture'], text=True).strip(), self.native_arch)
         self.assertIn('libc6 (>= ', subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True))
         extracted = root / 'extracted'
         subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)
@@ -64,6 +66,27 @@ class DebianPackageTests(unittest.TestCase):
         self.assertNotEqual(blocked.returncode, 0)
         self.assertFalse(list((root / 'bad-output').glob('*.deb')))
 
+    def test_arm64_package_architecture_comes_from_the_elf(self):
+        # A metadata-only ELF64 fixture lets this test run on amd64. The native
+        # packaging test and the ARM runner exercise actual AArch64 execution.
+        ident = b'\x7fELF\x02\x01\x01' + bytes(9)
+        header = struct.pack('<16sHHIQQQIHHHHHH', ident, 2, 183, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+        (self.bundle / BINARY).write_bytes(header)
+        package = self.build_package(self.pack_command(ROOT / 'scripts/package-deb.py', self.root / 'arm-output'))
+        version = subprocess.check_output(['dpkg-deb', '-f', package, 'Version'], text=True).strip()
+        self.assertEqual(package.name, f'{PACKAGE}_{version}_arm64.deb')
+        self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', package, 'Architecture'], text=True).strip(), 'arm64')
+
+    def test_rejects_an_unsupported_elf_machine(self):
+        # Model a 64-bit RISC-V ELF; only amd64 and arm64 are supported.
+        ident = b'\x7fELF\x02\x01\x01' + bytes(9)
+        header = struct.pack('<16sHHIQQQIHHHHHH', ident, 2, 243, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+        (self.bundle / BINARY).write_bytes(header)
+        output = self.root / 'unsupported'
+        result = subprocess.run(self.pack_command(ROOT / 'scripts/package-deb.py', output), cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(list(output.glob('*.deb')))
+
     def test_prerelease_packages_sort_before_the_final_release(self):
         # Run the real script with fixture manifests without editing the checkout.
         script = self.root / 'scripts/package-deb.py'
@@ -82,7 +105,7 @@ class DebianPackageTests(unittest.TestCase):
                 package = self.build_package(self.pack_command(script, output))
                 version = subprocess.check_output(['dpkg-deb', '-f', package, 'Version'], text=True).strip()
                 self.assertEqual(version, expected)
-                self.assertEqual(package.name, f'{PACKAGE}_{expected}_amd64.deb')
+                self.assertEqual(package.name, f'{PACKAGE}_{expected}_{self.native_arch}.deb')
                 if expected != final:
                     subprocess.run(['dpkg', '--compare-versions', version, 'lt', final], check=True)
 

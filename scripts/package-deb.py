@@ -14,11 +14,13 @@ BINARY = 'soulsteads-workboard'
 EXTRA = []
 DESCRIPTION = 'Issue board and work claiming for agents'
 ROOT = Path(__file__).resolve().parents[1]
+DEBIAN_ARCHES = {'Advanced Micro Devices X86-64': 'amd64', 'AArch64': 'arm64'}
 
 # Debian 13/Ubuntu 24.04 package names for the native GNU/Linux ABI. Stop
 # rather than guessing if the release binary gains a new library dependency.
 SONAMES = {
     'ld-linux-x86-64.so.2': 'libc6',
+    'ld-linux-aarch64.so.1': 'libc6',
     'libc.so.6': 'libc6',
     'libdl.so.2': 'libc6',
     'libm.so.6': 'libc6',
@@ -36,12 +38,15 @@ SONAMES = {
 }
 
 
-def elf_dependencies(binary):
+def elf_metadata(binary):
     elf = subprocess.check_output(
         ['readelf', '-WhdV', binary], text=True, env={**os.environ, 'LC_ALL': 'C'},
     )
-    if not re.search(r'^\s*Machine:\s+Advanced Micro Devices X86-64\s*$', elf, re.M):
-        raise SystemExit('Expected the amd64 GNU/Linux release executable')
+    machine = re.search(r'^[ \t]*Machine:[ \t]*(.+)$', elf, re.M)
+    arch = DEBIAN_ARCHES.get(machine[1].strip()) if machine else None
+    if (not arch or not re.search(r'^[ \t]*Class:[ \t]*ELF64$', elf, re.M)
+            or not re.search(r'^[ \t]*Data:.*little endian$', elf, re.M)):
+        raise SystemExit('Expected an amd64 or arm64 GNU/Linux release executable')
     needed = set(re.findall(r'\(NEEDED\).*?\[(.*?)\]', elf))
     if unknown := needed - SONAMES.keys():
         raise SystemExit('Unknown ELF dependencies: ' + ', '.join(sorted(unknown)))
@@ -54,7 +59,7 @@ def elf_dependencies(binary):
             floor = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
             packages.remove(package)
             packages.add(f'{package} (>= {floor})')
-    return ', '.join(sorted(packages | {'ca-certificates'}))
+    return arch, ', '.join(sorted(packages | {'ca-certificates'}))
 
 
 def regular(path):
@@ -70,7 +75,7 @@ def main():
     args = parser.parse_args()
     bundle = args.bundle
     binary = regular(bundle / BINARY)
-    depends = elf_dependencies(binary)
+    arch, depends = elf_metadata(binary)
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
     # Cargo SemVer prereleases must sort before the final Debian version.
     upstream, plus, build = version.partition('+')
@@ -84,7 +89,7 @@ def main():
             raise SystemExit('Unexpected entry in the release dependency notices')
 
     args.output.mkdir(parents=True, exist_ok=True)
-    output = args.output.resolve() / f'{PACKAGE}_{version}_amd64.deb'
+    output = args.output.resolve() / f'{PACKAGE}_{version}_{arch}.deb'
     with tempfile.TemporaryDirectory(dir=output.parent, prefix='.deb-build-') as temp:
         work = Path(temp)
         stage = work / 'pkg'
@@ -99,7 +104,7 @@ def main():
             shutil.copyfile(regular(bundle / name), docs / dest)
         shutil.copytree(notices, docs / notices.name, copy_function=shutil.copyfile)
         (control / 'control').write_text(
-            f'Package: {PACKAGE}\nVersion: {version}\nArchitecture: amd64\n'
+            f'Package: {PACKAGE}\nVersion: {version}\nArchitecture: {arch}\n'
             f'Section: utils\nPriority: optional\nMaintainer: Soulsteads\n'
             f'Depends: {depends}\nHomepage: https://github.com/soulsteads/{PACKAGE}\n'
             f'Description: {DESCRIPTION}\n',
