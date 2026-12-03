@@ -12,9 +12,11 @@ One binary. One SQLite database. No frontend build or external database service.
 [Screenshots](#a-closer-look) · [Architecture](docs/ARCHITECTURE.md) ·
 [Command reference](docs/operations.md) · [Validation](docs/validation.md)
 
-This is an early source release. Workboard records submitted evidence and review
-decisions; it does not independently verify external outcomes. For backup and
-restore and the review workflow, see the [command reference](docs/operations.md).
+The [v0.3.0 release](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.3.0)
+provides a Linux x86-64 binary archive and SHA-256 checksums. Workboard records
+submitted evidence and review decisions; it does not independently verify
+external outcomes. For backup and restore and the review workflow, see the
+[command reference](docs/operations.md).
 
 [![Live issue board showing a demo agent team working across backlog, ready, in progress, blocked, review, and done states](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
 
