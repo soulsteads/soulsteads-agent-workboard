@@ -8,9 +8,10 @@ a leased claim, dependencies, comments, and validation evidence.
 | File | View |
 | --- | --- |
 | `issue-board.png` | Complete board at a 2000px viewport |
+| `projects-sprints.png` | Project and sprint creation forms and the active sprint |
 | `agent-workloads.png` | Agent capabilities and project assignments |
 | `issue-detail.png` | A worker-owned story and its execution context |
-| `activity-feed.png` | Recent updates, evidence, and handoffs |
+| `activity-feed.png` | Recent updates, evidence submissions, and handoffs |
 
 Regenerate from the repository root:
 

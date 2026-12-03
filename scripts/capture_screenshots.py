@@ -35,26 +35,46 @@ def capture(binary: Path, output: Path, chromium: str | None):
             response = subprocess.run(
                 [str(binary), "--db", str(database), "--actor", actor, "run"],
                 input=json.dumps({"op": op, **fields}), text=True,
-                capture_output=True, check=True, env=environment,
+                capture_output=True, env=environment,
             )
+            if response.returncode:
+                try:
+                    error = json.loads(response.stdout)["error"]["code"]
+                except (ValueError, KeyError, TypeError):
+                    error = f"exit status {response.returncode}"
+                raise RuntimeError(f"Demo command {op} failed: {error}")
             return json.loads(response.stdout)["result"]
 
         def issue(kind, title, state="backlog", assignee=None, **fields):
             value = command("issue_create", project="AG", kind=kind, title=title,
                             assignee=assignee, **fields)
-            if state != "backlog":
-                steps = ["ready"]
-                if state in ("in_progress", "in_review", "done"):
-                    steps.append("in_progress")
-                if state in ("in_review", "done"):
-                    steps.append("in_review")
-                if state == "done":
-                    steps.append("done")
-                if state in ("blocked", "canceled"):
-                    steps.append(state)
-                for target in steps:
-                    value = command("issue_transition", key=value["key"],
-                                    expected_revision=value["revision"], state=target)
+            if state == "backlog":
+                return value
+            steps = ["ready"]
+            if state in ("in_progress", "in_review", "done"):
+                steps.append("in_progress")
+            if state in ("blocked", "canceled"):
+                steps.append(state)
+            for target in steps:
+                value = command("issue_transition", key=value["key"],
+                                expected_revision=value["revision"], state=target)
+            if state in ("in_review", "done"):
+                if assignee is None:
+                    raise ValueError("A demo issue must have an assignee before submission")
+                value = command(
+                    "issue_submit", actor=assignee, key=value["key"],
+                    expected_revision=value["revision"], summary="Demo acceptance checks passed.",
+                    evidence=[{"reference": "https://example.com/demo/checks", "summary": "Demo test report"}],
+                )
+            if state == "done":
+                value = command(
+                    "issue_review", key=value["key"], expected_revision=value["revision"],
+                    submission_id=value["submission"]["id"], approved=True,
+                    note="Independent review confirmed the demo acceptance checks.",
+                )
+                value = command("issue_transition", key=value["key"],
+                                expected_revision=value["revision"], state="done")
+            assert value["state"] == state
             return value
 
         agents = [
@@ -133,7 +153,13 @@ def capture(binary: Path, output: Path, chromium: str | None):
                 expect(page.locator(".agent-card")).to_have_count(4)
                 page.screenshot(path=str(output / "agent-workloads.png"), full_page=True)
 
-                page.set_viewport_size({"width": 1440, "height": 1240})
+                page.set_viewport_size({"width": 1440, "height": 1080})
+                page.get_by_role("button", name="Projects & sprints", exact=True).click()
+                expect(page.get_by_role("button", name="Create project", exact=True)).to_be_visible()
+                expect(page.get_by_text("Sprint 01", exact=True)).to_be_visible()
+                page.screenshot(path=str(output / "projects-sprints.png"), full_page=True)
+
+                page.set_viewport_size({"width": 1440, "height": 1410})
                 page.get_by_role("button", name="Issue board", exact=False).click()
                 page.get_by_role("button", name=f"{active['key']}: {active['title']}", exact=True).click()
                 expect(page.locator("#detail-title")).to_have_text(active["title"])
@@ -141,14 +167,20 @@ def capture(binary: Path, output: Path, chromium: str | None):
                 page.screenshot(path=str(output / "issue-detail.png"), full_page=True)
                 page.get_by_role("button", name="Close issue details").click()
 
-                page.set_viewport_size({"width": 1440, "height": 960})
+                page.set_viewport_size({"width": 1440, "height": 1400})
                 page.get_by_role("button", name="Activity", exact=False).click()
                 expect(page.locator(".activity-list")).to_contain_text("added a comment")
-                page.screenshot(path=str(output / "activity-feed.png"), full_page=False)
+                last = page.locator(".activity-list .event").nth(7)
+                expect(last).to_be_in_viewport()
+                bounds = last.bounding_box()
+                assert bounds is not None
+                page.screenshot(path=str(output / "activity-feed.png"),
+                                clip={"x": 0, "y": 0, "width": 1440,
+                                      "height": round(bounds["y"] + bounds["height"] + 2)})
                 if errors:
                     raise RuntimeError(f"Browser errors during capture: {errors}")
                 browser.close()
-            print(f"Captured four real-app screenshots in {output}")
+            print(f"Captured five real-app screenshots in {output}")
         finally:
             process.terminate()
             try:
