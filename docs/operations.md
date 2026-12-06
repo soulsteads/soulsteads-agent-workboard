@@ -147,7 +147,8 @@ defaults to 100 and must be 1–1000. Empty results mean no further data current
 
 Filter fields: `project`, `kind`, `state`, `assignee`, `unassigned` (bool), `parent`,
 `sprint`, `label`, `text`, `actionable` (bool), `offset`, `limit`. Conditions are ANDed.
-Text is a case-insensitive substring of key/title/description. Parent selects direct
+Text is a Unicode case-insensitive substring of key/title/description. Accents
+remain significant. Parent selects direct
 children. Actionable means claimable based on state/kind/dependencies, before an
 actor's assignment restriction; a board may therefore show work reserved for a
 different agent. Pagination uses offsets, default 0, default limit 100, max 1000.

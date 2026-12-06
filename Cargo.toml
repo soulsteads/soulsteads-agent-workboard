@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.8"
+caseless = "0.2.2"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 libc = "0.2"

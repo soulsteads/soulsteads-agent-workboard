@@ -270,6 +270,39 @@ fn indexed_listing_matches_the_original_algorithm_on_random_boards() {
 // ------------------------------------------------------------------- search
 
 #[test]
+fn issue_list_text_uses_unicode_caseless_substrings() {
+    let (_dir, mut s) = board();
+    let first = create(&mut s, "AG", "ΦΑΚΕΛΟΣ", json!({}));
+    let second = create(&mut s, "AG", "οΣΤΟ", json!({}));
+    let described = create(&mut s, "AG", "Café", json!({"description": "Die Straße"}));
+
+    for (query, expected) in [
+        ("Σ", vec![first.clone(), second.clone()]),
+        ("σ", vec![first.clone(), second.clone()]),
+        ("ς", vec![first.clone(), second.clone()]),
+        ("ΟΣ", vec![first.clone(), second.clone()]),
+        ("οσ", vec![first.clone(), second.clone()]),
+        ("ος", vec![first.clone(), second.clone()]),
+        ("STRASSE", vec![described.clone()]),
+        ("CAFÉ", vec![described.clone()]),
+        ("cafe", vec![]),
+        ("ag-", vec![first, second, described]),
+    ] {
+        let listed = run(
+            &mut s,
+            "ann",
+            json!({"op":"issue_list","filter":{"text":query}}),
+        );
+        let mut actual = keys(&listed);
+        let mut expected = expected;
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected, "query: {query}");
+        assert_eq!(listed["total"], expected.len(), "query: {query}");
+    }
+}
+
+#[test]
 fn search_finds_words_phrases_prefixes_alternatives_and_exclusions() {
     let (_d, mut s) = board();
     let a = create(

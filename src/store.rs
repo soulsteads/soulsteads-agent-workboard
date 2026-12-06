@@ -937,13 +937,12 @@ fn select_issues(
         };
         return Ok((found, total as usize));
     }
-    let needle = f.text.as_ref().map(|t| t.to_lowercase());
+    let needle = f.text.as_deref().map(caseless::default_case_fold_str);
     let mut found = vec![];
     for hit in hits(tx, &select, &values)? {
         if let Some(t) = &needle {
             let i = &hit.issue;
-            if !format!("{} {} {}", i.key, i.title, i.description)
-                .to_lowercase()
+            if !caseless::default_case_fold_str(&format!("{} {} {}", i.key, i.title, i.description))
                 .contains(t)
             {
                 continue;
