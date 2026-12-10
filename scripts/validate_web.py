@@ -546,7 +546,8 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator(".issue-card")).to_have_count(8)
                 expect(page.locator("#connection")).to_have_text("Live")
                 # Keep the sidebar and header on the same teal palette, with a light workspace.
-                expect(page.locator("body")).to_have_css("background-color", "rgb(245, 247, 251)")
+                # The board canvas uses the Gateway palette; keep checking the rendered color.
+                expect(page.locator("body")).to_have_css("background-color", "rgb(243, 245, 247)")
                 chrome_background = "rgb(25, 43, 48)"
                 sidebar = page.locator(".sidebar")
                 expect(sidebar).to_have_css("background-color", chrome_background)
