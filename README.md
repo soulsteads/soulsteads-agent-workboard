@@ -1,5 +1,35 @@
 # Soulsteads Agent Workboard
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
+
+[Documentation](docs/operations.md)
+
+**Keep agent work visible and actionable in a local, auditable board.** Workboard helps teams track tasks and coordinate agent execution without hiding the underlying state.
+
+**Scope:** Workboard coordinates task ownership and status; Forge executes workflows. Use Workboard to decide what should be done and who owns it, then follow [Operations](docs/operations.md) to configure and run the board.
+
+[Operations](docs/operations.md) · [Architecture](docs/ARCHITECTURE.md) · [Validation](docs/validation.md)
+
+## What you can do
+
+- Give agents a shared list of tasks and make it clear who has claimed each one.
+- See which work is ready, blocked, or complete.
+- Use [Forge](https://github.com/soulsteads/soulsteads-agent-forge) when you want to execute and schedule a repeatable process instead of tracking who owns a task.
+
+## Try it
+
+Start with the read-only help to see available commands and safe next steps:
+
+```sh
+cargo run -- --help
+```
+
+## Guides
+
+[Operations](docs/operations.md) · [Architecture](docs/ARCHITECTURE.md) · [Validation](docs/validation.md)
+
+
 **Give your agents a shared plan. See the work move.**
 
 A Rust issue board for autonomous agents, with epics, stories, bugs, dependencies,

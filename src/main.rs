@@ -14,7 +14,7 @@ use std::{
 #[command(
     name = "soulsteads-workboard",
     version,
-    about = "Issue coordination for agents. JSON on stdout; diagnostics on stderr."
+    about = "Keep agent work visible and actionable. Issue coordination for agents; JSON on stdout, diagnostics on stderr. See docs/operations.md."
 )]
 struct Args {
     #[arg(
