@@ -113,6 +113,66 @@ def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
         context.close()
 
 
+def validate_draft_dismissal(browser, origin, agent_key, issue_key, related_key):
+    with browser.new_context(viewport={"width": 1440, "height": 1000}) as context:
+        page = context.new_page()
+        page.goto(origin + f"/?project=AG&issue={issue_key}")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        detail = page.locator("#issue-dialog")
+        comment = detail.get_by_label("Comment", exact=True)
+        comment.fill("Do not lose the handoff draft")
+        detail.get_by_text("Edit issue", exact=True).click()
+        title = detail.get_by_label("Title", exact=True)
+        title.fill("Do not lose the title draft")
+        linked = detail.locator(".issue-link").filter(has_text=related_key).first
+        close = detail.get_by_role("button", name="Close issue details")
+        box = detail.bounding_box()
+        assert box and box["x"] > 0
+
+        for attempt in (
+            lambda: page.keyboard.press("Escape"),
+            close.click,
+            lambda: page.mouse.click(box["x"] / 2, 100),
+            linked.click,
+        ):
+            with page.expect_event("dialog", timeout=2500) as confirmation:
+                page.once("dialog", lambda prompt: prompt.dismiss())
+                attempt()
+            assert "Discard unsaved" in confirmation.value.message
+            expect(comment).to_have_value("Do not lose the handoff draft")
+            expect(title).to_have_value("Do not lose the title draft")
+
+        page.once("dialog", lambda prompt: prompt.accept())
+        linked.click()
+        expect(detail.locator("#detail-key")).to_contain_text(related_key)
+        expect(detail.get_by_label("Comment", exact=True)).to_have_value("")
+        page.keyboard.press("Escape")
+        expect(detail).not_to_be_visible()
+
+        page.get_by_role("button", name="New issue").click()
+        create = page.get_by_role("dialog", name="Create issue")
+        title = create.get_by_label("Title", exact=True)
+        title.fill("Do not lose the new issue")
+        for attempt in (
+            lambda: page.keyboard.press("Escape"),
+            create.get_by_role("button", name="Close create issue form").click,
+            create.get_by_role("button", name="Cancel", exact=True).click,
+        ):
+            with page.expect_event("dialog", timeout=2500) as confirmation:
+                page.once("dialog", lambda prompt: prompt.dismiss())
+                attempt()
+            assert "Discard this unsaved issue" in confirmation.value.message
+            expect(title).to_have_value("Do not lose the new issue")
+        page.once("dialog", lambda prompt: prompt.accept())
+        create.get_by_role("button", name="Cancel", exact=True).click()
+        expect(create).not_to_be_visible()
+        page.get_by_role("button", name="New issue").click()
+        expect(title).to_have_value("")
+        page.keyboard.press("Escape")
+        expect(create).not_to_be_visible()
+
+
 def validate_issue_management(browser, origin, agent_key, worker_key, related_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -278,6 +338,7 @@ def validate_management_readback(browser, origin, agent_key, cli):
         page.route(commands, drop_ack, times=1)
         dialog.get_by_role("button", name="Add comment").click()
         expect(dialog.get_by_text("The result is unknown.", exact=False).first).to_be_visible()
+        page.once("dialog", lambda prompt: prompt.accept())
         page.keyboard.press("Escape")
         page.get_by_role("button", name="Browser readback fixture").click()
         comment.fill("Pending comment draft")
@@ -728,6 +789,7 @@ def validate(binary, screenshots, chromium):
                 validate_activity_sign_in(browser, origin, activity_key, issue_keys)
                 management_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Browser management fixture"})
                 worker_key = cli({"op": "api_key_create", "agent": "atlas", "label": "Browser work submission fixture"})
+                validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)

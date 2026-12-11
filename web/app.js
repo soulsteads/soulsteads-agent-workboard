@@ -1599,6 +1599,7 @@ function openCreateIssue() {
   if (!writerAgent || !token || adminSession || !selectedProject || snapshot?.project !== selectedProject) return;
   const form = $("#create-issue-form");
   form.reset();
+  delete form.dataset.dirty;
   populateCreateIssueOptions();
   setManagementStatus(form, "");
   $("#create-issue-dialog").showModal();
@@ -1828,8 +1829,13 @@ async function refreshDetail({ discardEdits = false } = {}) {
     else handleError(error);
   }
 }
+function canDismissDraft(dialog, message) {
+  if (dialog.querySelector("form[data-saving='true']")) return false;
+  return !dialog.querySelector("form[data-dirty]") || confirm(message);
+}
 function openIssue(key) {
-  if ($("#detail-content form[data-saving='true']")) return;
+  const dialog = $("#issue-dialog");
+  if (dialog.open && !canDismissDraft(dialog, "Discard unsaved edits and open the linked issue?")) return;
   $("#detail-stale").hidden = true;
   $("#reload-issue").disabled = false;
   detailKey = key;
@@ -1842,7 +1848,7 @@ function openIssue(key) {
     h("h2", { id: "detail-title" }, "Loading issue…"),
   );
   $("#issue-dialog").scrollTop = 0;
-  if (!$("#issue-dialog").open) $("#issue-dialog").showModal();
+  if (!dialog.open) dialog.showModal();
   updateUrl();
   refreshDetail();
 }
@@ -1915,13 +1921,19 @@ $("#create-sprint-form").addEventListener("submit", (event) => {
     { op: "sprint_create", project: selectedProject, name: formValue(form, "name"), goal: formValue(form, "goal") },
     "Sprint planned.", null, () => form.reset());
 });
+const createIssueDialog = $("#create-issue-dialog");
+const canCloseCreateIssue = () =>
+  canDismissDraft(createIssueDialog, "Discard this unsaved issue?");
+$("#create-issue-form").addEventListener("input", (event) => {
+  event.currentTarget.dataset.dirty = "true";
+});
 for (const id of ["close-create-issue", "cancel-create-issue"]) {
   $("#" + id).addEventListener("click", () => {
-    if (!$("#create-issue-form[data-saving='true']")) $("#create-issue-dialog").close();
+    if (canCloseCreateIssue()) createIssueDialog.close();
   });
 }
-$("#create-issue-dialog").addEventListener("cancel", (event) => {
-  if ($("#create-issue-form[data-saving='true']")) event.preventDefault();
+createIssueDialog.addEventListener("cancel", (event) => {
+  if (!canCloseCreateIssue()) event.preventDefault();
 });
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
@@ -1963,12 +1975,14 @@ document
   .forEach((button) =>
     button.addEventListener("click", () => setView(button.dataset.view)),
   );
-const detailWritePending = () => Boolean($("#detail-content form[data-saving='true']"));
+const issueDialog = $("#issue-dialog");
+const canCloseDetail = () =>
+  canDismissDraft(issueDialog, "Discard unsaved changes to this issue?");
 $("#close-detail").addEventListener("click", () => {
-  if (!detailWritePending()) $("#issue-dialog").close();
+  if (canCloseDetail()) issueDialog.close();
 });
-$("#issue-dialog").addEventListener("cancel", (event) => {
-  if (detailWritePending()) event.preventDefault();
+issueDialog.addEventListener("cancel", (event) => {
+  if (!canCloseDetail()) event.preventDefault();
 });
 $("#detail-content").addEventListener("input", (event) => {
   const form = event.target.closest("form");
@@ -1983,13 +1997,13 @@ $("#reload-issue").addEventListener("click", () => {
   issueActionNotice = "";
   refreshDetail({ discardEdits: true });
 });
-$("#issue-dialog").addEventListener("click", (event) => {
+issueDialog.addEventListener("click", (event) => {
   if (
-    event.target === $("#issue-dialog") &&
-    !detailWritePending() &&
-    event.clientX < $("#issue-dialog").getBoundingClientRect().left
+    event.target === issueDialog &&
+    event.clientX < issueDialog.getBoundingClientRect().left &&
+    canCloseDetail()
   )
-    $("#issue-dialog").close();
+    issueDialog.close();
 });
 $("#issue-dialog").addEventListener("close", () => {
   detailKey = null;
