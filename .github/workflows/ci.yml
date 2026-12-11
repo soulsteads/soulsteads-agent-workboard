@@ -1,6 +1,16 @@
 name: validate
 on: [push, pull_request]
 jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - run: uv run --locked scripts/validate_mcp.py target/debug/soulsteads-workboard
+
   rust-mcp-and-web:
     runs-on: ubuntu-latest
     steps:

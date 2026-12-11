@@ -224,13 +224,13 @@ text, never HTML, including metadata and event snapshots. API keys live in the
 browser tab's session storage, never URLs. They are removed on sign-out or 401.
 Use HTTPS when making the service accessible beyond localhost.
 
-## systemd service installation
+## Service installation
 
 `service install` writes one new unit for the real foreground `web` server. It
 uses the executable that invoked the installer, passes the exact absolute `--db`
 path as an argument, and binds the dashboard to `127.0.0.1:7878`. It never opens
 or creates the database, calls `systemctl`, enables, or starts a unit. The
-installer quotes systemd arguments itself; it does not use a shell. It refuses to
+installer writes arguments directly into the service definition. It refuses to
 overwrite an existing unit, including a link. Move or replace the executable only
 after installing a replacement unit deliberately.
 
@@ -239,6 +239,27 @@ writing any file. Service installation requires an absolute database path so a
 restart cannot select a board from an arbitrary working directory. Create and
 secure the database parent directory before the first server start; SQLite will
 create the database and WAL sidecars when `web` runs.
+
+### macOS launchd
+
+Create a private data directory, install the LaunchAgent, and load it from your
+logged-in macOS session.
+
+```sh
+install -d -m 0700 "$HOME/Library/Application Support/Soulsteads Workboard"
+soulsteads-workboard --db "$HOME/Library/Application Support/Soulsteads Workboard/workboard.sqlite3" \
+  service install --user
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.workboard.plist"
+launchctl print "gui/$(id -u)/org.soulsteads.workboard"
+```
+
+Stop the job with `launchctl bootout "gui/$(id -u)/org.soulsteads.workboard"`.
+For a system job, use `sudo soulsteads-workboard --db /absolute/path/to/board.sqlite3 service install --system --run-as USER`
+with an existing non-root account and a database directory owned by that account.
+Then load `/Library/LaunchDaemons/org.soulsteads.workboard.plist` with
+`sudo launchctl bootstrap system /Library/LaunchDaemons/org.soulsteads.workboard.plist`.
+
+### Linux systemd
 
 For a user service, the default target is
 `$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service` (or

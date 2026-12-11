@@ -51,7 +51,7 @@ enum Mode {
         #[arg(long, default_value = "127.0.0.1:7878")]
         listen: std::net::SocketAddr,
     },
-    /// Install a systemd unit for the foreground dashboard server.
+    /// Install a service definition for the foreground dashboard server.
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
@@ -62,10 +62,10 @@ enum Mode {
 enum ServiceCommand {
     /// Write a new unit only; it never enables, starts, or opens the database.
     Install {
-        /// Install into the invoking user's systemd unit directory (the default).
+        /// Install into the invoking user's service directory (the default).
         #[arg(long)]
         user: bool,
-        /// Install into /etc/systemd/system; requires --run-as and root privileges.
+        /// Install into the system service directory; requires --run-as and root.
         #[arg(long)]
         system: bool,
         /// Non-root account used by a system unit. Required with --system.
@@ -77,7 +77,12 @@ enum ServiceCommand {
     },
 }
 
-const UNIT_NAME: &str = "soulsteads-workboard.service";
+const LAUNCHD_LABEL: &str = "org.soulsteads.workboard";
+const UNIT_NAME: &str = if cfg!(target_os = "macos") {
+    "org.soulsteads.workboard.plist"
+} else {
+    "soulsteads-workboard.service"
+};
 
 fn invalid(message: impl Into<String>) -> serde_json::Value {
     json!({"code":"invalid","message":message.into()})
@@ -112,6 +117,13 @@ fn systemd_argument(value: &str) -> String {
 }
 
 fn user_unit_directory() -> Result<PathBuf, serde_json::Value> {
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| invalid("HOME must be an absolute path"))?;
+        return Ok(home.join("Library/LaunchAgents"));
+    }
     if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
         let config = PathBuf::from(config);
         if !config.is_absolute() {
@@ -163,6 +175,19 @@ fn rendered_unit(
     let database = database
         .to_str()
         .ok_or_else(|| invalid("service database path must be valid UTF-8"))?;
+    let arguments = [
+        executable,
+        "--db",
+        database,
+        "--actor",
+        actor,
+        "web",
+        "--listen",
+        "127.0.0.1:7878",
+    ];
+    if cfg!(target_os = "macos") {
+        return launchd_plist(&arguments, system_user);
+    }
     let mut unit = String::from(
         "[Unit]\nDescription=Soulsteads Workboard dashboard\nAfter=network.target\n\n[Service]\nType=simple\n",
     );
@@ -172,16 +197,7 @@ fn rendered_unit(
         unit.push('\n');
     }
     unit.push_str("UMask=0077\nRestart=on-failure\nRestartSec=5s\nExecStart=");
-    for argument in [
-        executable,
-        "--db",
-        database,
-        "--actor",
-        actor,
-        "web",
-        "--listen",
-        "127.0.0.1:7878",
-    ] {
+    for argument in arguments {
         unit.push_str(&systemd_argument(argument));
         unit.push(' ');
     }
@@ -194,6 +210,50 @@ fn rendered_unit(
     });
     unit.push('\n');
     Ok(unit)
+}
+
+fn launchd_plist(arguments: &[&str], user: Option<&str>) -> Result<String, serde_json::Value> {
+    fn push_string(plist: &mut String, value: &str) -> Result<(), serde_json::Value> {
+        plist.push_str("<string>");
+        for character in value.chars() {
+            match character {
+                '&' => plist.push_str("&amp;"),
+                '<' => plist.push_str("&lt;"),
+                '>' => plist.push_str("&gt;"),
+                '\r' => plist.push_str("&#13;"),
+                '\t'
+                | '\n'
+                | '\u{20}'..='\u{d7ff}'
+                | '\u{e000}'..='\u{fffd}'
+                | '\u{10000}'..='\u{10ffff}' => plist.push(character),
+                _ => {
+                    return Err(invalid(
+                        "service argument is not representable in a launchd plist",
+                    ));
+                }
+            }
+        }
+        plist.push_str("</string>\n");
+        Ok(())
+    }
+
+    let mut plist = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n<key>Label</key>\n",
+    );
+    push_string(&mut plist, LAUNCHD_LABEL)?;
+    if let Some(user) = user {
+        plist.push_str("<key>UserName</key>\n");
+        push_string(&mut plist, user)?;
+    }
+    plist.push_str("<key>ProgramArguments</key>\n<array>\n");
+    for argument in arguments {
+        push_string(&mut plist, argument)?;
+    }
+    // launchd reads an integer property list value. Decimal 63 is umask 0077.
+    plist.push_str(
+        "</array>\n<key>Umask</key><integer>63</integer>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n</dict>\n</plist>\n",
+    );
+    Ok(plist)
 }
 
 fn write_new_unit(path: &Path, unit: &str) -> Result<(), serde_json::Value> {
@@ -240,7 +300,12 @@ fn install_service(
             return Err(invalid("--system installation requires root privileges"));
         }
         (
-            PathBuf::from("/etc/systemd/system").join(UNIT_NAME),
+            PathBuf::from(if cfg!(target_os = "macos") {
+                "/Library/LaunchDaemons"
+            } else {
+                "/etc/systemd/system"
+            })
+            .join(UNIT_NAME),
             Some(account),
         )
     } else {
@@ -258,7 +323,7 @@ fn install_service(
         fs::create_dir_all(
             target
                 .parent()
-                .expect("a systemd unit target always has a parent"),
+                .expect("a service definition target always has a parent"),
         )
         .map_err(io_error)?;
     }
