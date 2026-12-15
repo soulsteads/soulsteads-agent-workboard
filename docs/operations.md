@@ -317,6 +317,8 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | `project:` `kind:` `state:` `priority:` `assignee:` `label:` `sprint:` `parent:` | At most one of each. `assignee:none` means unassigned |
 | `is:actionable`, `is:unassigned` | Ready, unblocked, non-epic work whose parent (if any) is open; no assignee |
 
+Quote an assignee ID to treat it literally, e.g. `assignee:"unassigned"` for an agent with that ID. The unquoted `assignee:none` and `is:unassigned` still find work with no assignee.
+
 Quote a filter value containing spaces, and double a literal quote inside that value, for example `label:"triage ""urgent"" queue"`.
 
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:
