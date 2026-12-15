@@ -317,6 +317,8 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | `project:` `kind:` `state:` `priority:` `assignee:` `label:` `sprint:` `parent:` | At most one of each. `assignee:none` means unassigned |
 | `is:actionable`, `is:unassigned` | Ready, unblocked, non-epic work whose parent (if any) is open; no assignee |
 
+Quote a filter value containing spaces, and double a literal quote inside that value, for example `label:"triage ""urgent"" queue"`.
+
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:
 for a project stored as `QA`, `PROJECT:QA` matches but `project:qa` does not.
 Limits: 1,000 bytes, 32 terms, no control characters. Errors are `invalid` with a
