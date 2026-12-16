@@ -6,7 +6,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: bash scripts/quickstart.sh [--start | --install-service] [--db ABSOLUTE_PATH]
+Usage: bash install.sh [--start | --install-service] [--db ABSOLUTE_PATH]
 
 Without --start, print the local setup plan without creating files or
 starting a service. With --start, prepare a missing board and run it in the

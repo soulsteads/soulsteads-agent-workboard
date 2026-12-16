@@ -235,7 +235,7 @@ is already installed, the script can use it instead.
 
 Without a systemd user session, run the same command with `--start` instead
 of `--install-service` to run Workboard in the foreground. Press Ctrl-C to
-stop it. From a checkout, run `bash scripts/quickstart.sh` with either option,
+stop it. From a checkout, run `bash install.sh` with either option,
 or without an option to see the plan without changing anything.
 
 The default database is under
