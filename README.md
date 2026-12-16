@@ -104,12 +104,9 @@ Prefer Docker or Podman? See the [container deployment guide](docs/containers.md
 
 ### Install and create your first issue
 
-On supported Linux x86-64 hosts, start with the
-[Soulsteads release installer](https://github.com/soulsteads/soulsteads/blob/main/RELEASES.md#bash-installer)
-and select `workboard`. Install a version with the `setup` command; the
-[release-specific guide](https://github.com/soulsteads/soulsteads-agent-workboard/releases)
-covers older binaries. To build from source instead, install stable Rust and a C
-compiler, then run `cargo install --locked --path .` from the repository.
+Download Workboard directly from its [GitHub releases](https://github.com/soulsteads/soulsteads-agent-workboard/releases). On supported Linux x86-64 hosts, use the prebuilt archive or Debian package and verify the download against the release checksum. No other Soulsteads product is required. The [Bash downloader](https://github.com/soulsteads/soulsteads/blob/main/RELEASES.md#bash-installer) is optional.
+
+Published v0.4.0 does not have the `setup` command below. Use the [v0.4.0 quickstart](https://github.com/soulsteads/soulsteads-agent-workboard/blob/v0.4.0/README.md#quickstart) with that release. To try `setup` before it is packaged, build a checkout that includes it: install stable Rust and a C compiler, then run `cargo install --locked --path .` from the Workboard repository.
 
 Choose a private directory you own. No database server, model, or agent runtime
 is needed for the first issue.
