@@ -104,33 +104,38 @@ Prefer Docker or Podman? See the [container deployment guide](docs/containers.md
 
 ### Install and create your first issue
 
-Download Workboard directly from its [GitHub releases](https://github.com/soulsteads/soulsteads-agent-workboard/releases). On supported Linux x86-64 hosts, use the prebuilt archive or Debian package and verify the download against the release checksum. No other Soulsteads product is required. The [Bash downloader](https://github.com/soulsteads/soulsteads/blob/main/RELEASES.md#bash-installer) is optional.
-
-Published v0.4.0 does not have the `setup` command below. Use the [v0.4.0 quickstart](https://github.com/soulsteads/soulsteads-agent-workboard/blob/v0.4.0/README.md#quickstart) with that release. To try `setup` before it is packaged, build a checkout that includes it: install stable Rust and a C compiler, then run `cargo install --locked --path .` from the Workboard repository.
-
-From this checkout, run one script to start Workboard locally:
+On **Linux x86-64 (glibc 2.34+)**, use the standalone script from a Workboard
+commit or release that contains it. For example, once this script is on
+`main`, the copy-paste command for a systemd user session is:
 
 ```bash
-bash scripts/quickstart.sh --start
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/quickstart.sh | bash -s -- --install-service
 ```
 
-The script requires a Workboard binary with `setup` on `PATH`. To use an existing
-candidate binary, set `WORKBOARD_BIN` to its absolute path. No database server,
-model, or agent runtime is needed. Without `--start`, the script prints the
-plan and doesn't create files. The default database is under
-`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`; use `--db` with an
-absolute path in a private directory to choose another.
+Run it from your normal user's terminal, not with sudo. The script uses a
+compatible installed Workboard binary or downloads and verifies Workboard's own
+pinned v0.4.0 archive. It creates a local board if needed, enables and starts a
+loopback-only systemd user service, and gives you **http://127.0.0.1:7878** and a
+one-time browser key for a fresh board. Save the `api_key` privately, sign in,
+and choose **Create issue**. A repeat launch does not rotate keys or overwrite a
+different existing service configuration.
 
-On first run, the script shows the one-time browser key in your terminal. Save
-the `api_key` privately, then open **http://127.0.0.1:7878**, enter the key, and
-choose **Create issue**. Stop the foreground service with Ctrl-C. Rerunning with
-the same database starts it as-is and does not issue another key. Fresh setup
-refuses redirected or CI output to avoid recording the key; it also requires
-`WORKBOARD_API_KEY` to be unset. If you lost the key, see
+On Linux without a systemd user session, use the same command with `--start`
+for a foreground server (stop with Ctrl-C). From a checkout, either mode also
+works via `bash scripts/quickstart.sh`; without either option, it only prints
+a plan. For a different compatible local build with the `setup` command, set
+`WORKBOARD_BIN` to its absolute path. The default workspace is under
+`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`; `--db` accepts
+another absolute path in a private directory. Fresh setup refuses CI or
+redirected output to keep the one-time key out of logs.
+
+There is no dependency on another Soulsteads tool, model, or database
+server. For manual installs see [Workboard releases](https://github.com/soulsteads/soulsteads-agent-workboard/releases);
+the older v0.4.0 binary uses its [tagged quickstart](https://github.com/soulsteads/soulsteads-agent-workboard/blob/v0.4.0/README.md#quickstart)
+when invoked directly. If your platform has no prebuilt package, install stable
+Rust and a C compiler and run `cargo install --locked --path .` from this
+repository. If you lost a workspace key, see
 [agent API key administration](#web-dashboard-and-agent-api-keys).
-
-For separate preparation and startup, the equivalent CLI commands are
-`soulsteads-workboard --db "$db" setup` and `soulsteads-workboard --db "$db" web`.
 
 ### Seed an example board from the CLI
 
