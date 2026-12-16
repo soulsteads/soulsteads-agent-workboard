@@ -102,10 +102,43 @@ All screenshots use a disposable demo workspace. To regenerate them, see
 
 Prefer Docker or Podman? See the [container deployment guide](docs/containers.md).
 
+### Install and create your first issue
+
+On supported Linux x86-64 hosts, start with the
+[Soulsteads release installer](https://github.com/soulsteads/soulsteads/blob/main/RELEASES.md#bash-installer)
+and select `workboard`. Install a version with the `setup` command; the
+[release-specific guide](https://github.com/soulsteads/soulsteads-agent-workboard/releases)
+covers older binaries. To build from source instead, install stable Rust and a C
+compiler, then run `cargo install --locked --path .` from the repository.
+
+Choose a private directory you own. No database server, model, or agent runtime
+is needed for the first issue.
+
+```bash
+mkdir -p -m 700 "$HOME/.local/share/soulsteads-workboard"
+db="$HOME/.local/share/soulsteads-workboard/workboard.sqlite3"
+soulsteads-workboard --db "$db" setup
+soulsteads-workboard --db "$db" web
+```
+
+`setup` creates one local identity, an empty **Local workboard** project, and
+one key. Save the returned `api_key` privately before starting `web`; it is not
+shown again. Open **http://127.0.0.1:7878**, enter that key, and choose **Create
+issue**. Stop the foreground service with Ctrl-C. Setup alone never starts a
+service. Rerunning it against an existing database changes nothing and issues no
+key. If you lost the original key, follow
+[agent API key administration](#web-dashboard-and-agent-api-keys) instead.
+Only use this quickstart with `WORKBOARD_API_KEY` unset; setup is a local
+operator command.
+
+### Seed an example board from the CLI
+
+Use a separate disposable database for this multi-agent example.
+
 You need Rust's stable toolchain and a C compiler. SQLite is bundled; Node.js and
 Python are not runtime dependencies.
 
-### 1. Install
+#### 1. Prepare a disposable example
 
 From this repository:
 
@@ -118,7 +151,7 @@ export WORKBOARD_ACTOR="coordinator"
 Use an absolute database path so every local process opens the same board. Its
 parent directory must already exist.
 
-### 2. Create a workspace
+#### 2. Create a workspace
 
 Run these commands in a fresh database, with `WORKBOARD_API_KEY` unset:
 
@@ -135,7 +168,7 @@ Identities and project keys are stable: duplicate registrations and creations
 return a conflict. For an existing board, start with `agent_list`, `project_list`,
 and `board` instead.
 
-### 3. Issue a key and open the dashboard
+#### 3. Issue a key and open the dashboard
 
 ```bash
 soulsteads-workboard run '{"op":"api_key_create","agent":"forge","label":"Forge workstation"}'
