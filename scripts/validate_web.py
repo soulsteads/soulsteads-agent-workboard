@@ -719,6 +719,9 @@ def validate_project_planning(browser, origin, agent_key, cli):
             stored = cli({"op": "issue_get", "key": planned_key})["issue"]
             assert stored["description"] == "Edited with a lagging overview"
             assert stored["sprint"] == assigned_sprint
+            # A live overview can still be fetching while the save response arrives.
+            # Drain its handler before closing the context disposes the response.
+            edit_page.unroute_all(behavior="wait")
         page.get_by_role("button", name="Projects & sprints", exact=True).click()
         expect(row.get_by_role("button", name="Complete sprint")).to_be_disabled()
         row.get_by_role("button", name="View issues in sprint").click()
