@@ -100,42 +100,18 @@ All screenshots use a disposable demo workspace. To regenerate them, see
 
 ## Quickstart
 
-Prefer Docker or Podman? See the [container deployment guide](docs/containers.md).
-
-### Install and create your first issue
-
-On **Linux x86-64 (glibc 2.34+)**, use the standalone script from a Workboard
-commit or release that contains it. For example, once this script is on
-`main`, the copy-paste command for a systemd user session is:
+Run this on Linux:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/quickstart.sh | bash -s -- --install-service
 ```
 
-Run it from your normal user's terminal, not with sudo. The script uses a
-compatible installed Workboard binary or downloads and verifies Workboard's own
-pinned v0.4.0 archive. It creates a local board if needed, enables and starts a
-loopback-only systemd user service, and gives you **http://127.0.0.1:7878** and a
-one-time browser key for a fresh board. Save the `api_key` privately, sign in,
-and choose **Create issue**. A repeat launch does not rotate keys or overwrite a
-different existing service configuration.
+The installer starts your local Workboard and shows you a link and a sign-in
+key. Open the link, sign in, and choose **Create issue**. No model or
+database server needed.
 
-On Linux without a systemd user session, use the same command with `--start`
-for a foreground server (stop with Ctrl-C). From a checkout, either mode also
-works via `bash scripts/quickstart.sh`; without either option, it only prints
-a plan. For a different compatible local build with the `setup` command, set
-`WORKBOARD_BIN` to its absolute path. The default workspace is under
-`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`; `--db` accepts
-another absolute path in a private directory. Fresh setup refuses CI or
-redirected output to keep the one-time key out of logs.
-
-There is no dependency on another Soulsteads tool, model, or database
-server. For manual installs see [Workboard releases](https://github.com/soulsteads/soulsteads-agent-workboard/releases);
-the older v0.4.0 binary uses its [tagged quickstart](https://github.com/soulsteads/soulsteads-agent-workboard/blob/v0.4.0/README.md#quickstart)
-when invoked directly. If your platform has no prebuilt package, install stable
-Rust and a C compiler and run `cargo install --locked --path .` from this
-repository. If you lost a workspace key, see
-[agent API key administration](#web-dashboard-and-agent-api-keys).
+[Other ways to install](docs/operations.md#quickstart-options) ·
+[Docker or Podman](docs/containers.md)
 
 ### Seed an example board from the CLI
 
