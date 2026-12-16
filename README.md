@@ -103,7 +103,7 @@ All screenshots use a disposable demo workspace. To regenerate them, see
 Run this on Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
 ```
 
 The installer starts your local Workboard and shows you a link and a sign-in
