@@ -108,25 +108,29 @@ Download Workboard directly from its [GitHub releases](https://github.com/soulst
 
 Published v0.4.0 does not have the `setup` command below. Use the [v0.4.0 quickstart](https://github.com/soulsteads/soulsteads-agent-workboard/blob/v0.4.0/README.md#quickstart) with that release. To try `setup` before it is packaged, build a checkout that includes it: install stable Rust and a C compiler, then run `cargo install --locked --path .` from the Workboard repository.
 
-Choose a private directory you own. No database server, model, or agent runtime
-is needed for the first issue.
+From this checkout, run one script to start Workboard locally:
 
 ```bash
-mkdir -p -m 700 "$HOME/.local/share/soulsteads-workboard"
-db="$HOME/.local/share/soulsteads-workboard/workboard.sqlite3"
-soulsteads-workboard --db "$db" setup
-soulsteads-workboard --db "$db" web
+bash scripts/quickstart.sh --start
 ```
 
-`setup` creates one local identity, an empty **Local workboard** project, and
-one key. Save the returned `api_key` privately before starting `web`; it is not
-shown again. Open **http://127.0.0.1:7878**, enter that key, and choose **Create
-issue**. Stop the foreground service with Ctrl-C. Setup alone never starts a
-service. Rerunning it against an existing database changes nothing and issues no
-key. If you lost the original key, follow
-[agent API key administration](#web-dashboard-and-agent-api-keys) instead.
-Only use this quickstart with `WORKBOARD_API_KEY` unset; setup is a local
-operator command.
+The script requires a Workboard binary with `setup` on `PATH`. To use an existing
+candidate binary, set `WORKBOARD_BIN` to its absolute path. No database server,
+model, or agent runtime is needed. Without `--start`, the script prints the
+plan and doesn't create files. The default database is under
+`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`; use `--db` with an
+absolute path in a private directory to choose another.
+
+On first run, the script shows the one-time browser key in your terminal. Save
+the `api_key` privately, then open **http://127.0.0.1:7878**, enter the key, and
+choose **Create issue**. Stop the foreground service with Ctrl-C. Rerunning with
+the same database starts it as-is and does not issue another key. Fresh setup
+refuses redirected or CI output to avoid recording the key; it also requires
+`WORKBOARD_API_KEY` to be unset. If you lost the key, see
+[agent API key administration](#web-dashboard-and-agent-api-keys).
+
+For separate preparation and startup, the equivalent CLI commands are
+`soulsteads-workboard --db "$db" setup` and `soulsteads-workboard --db "$db" web`.
 
 ### Seed an example board from the CLI
 
