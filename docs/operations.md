@@ -229,14 +229,21 @@ Use HTTPS when making the service accessible beyond localhost.
 ## Quickstart options
 
 The [README quickstart](../README.md#quickstart) uses a regular Linux user
-session with systemd. Run it without sudo. The downloaded release requires
+session with systemd. Run it without sudo. The installer verifies that the
+Workboard process owns its localhost listener before reporting it ready. If
+port 7878 is already occupied, stop or reconfigure the other service before
+rerunning setup.
+
+The downloaded release requires
 Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
 is already installed, the script can use it instead.
 
 Without a systemd user session, run the same command with `--start` instead
 of `--install-service` to run Workboard in the foreground. Press Ctrl-C to
 stop it. From a checkout, run `bash install.sh` with either option,
-or without an option to see the plan without changing anything.
+or without an option to see the plan without changing anything. To review
+before running, download `install.sh` from a specific commit you trust, read
+it locally, then run it with your chosen option.
 
 The default database is under
 `${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`. Use `--db` with

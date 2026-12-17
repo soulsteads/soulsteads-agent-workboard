@@ -50,6 +50,9 @@ if [[ $mode == --install-service ]]; then
         printf '%s\n' 'A working non-root systemd user session is required. Nothing was installed. Use --start for foreground mode.' >&2
         exit 1
     fi
+    for tool in awk od readlink; do
+        command -v "$tool" >/dev/null || { printf 'Missing prerequisite: %s\n' "$tool" >&2; exit 1; }
+    done
 fi
 archive_sha=11ad6b5d20bab68dd1f85ad1dba4a89c2d376a16102b830deaa69f59e1ad02f4
 binary_sha=f8f3c75a44dd6f7c22f9b5c1fbaa04adedfe91655ed32fd2ded63a4cd4bc98bf
@@ -206,9 +209,32 @@ else
     if [[ $mode == --install-service ]]; then check_service_unit; fi
 fi
 
+# Type=simple can be active before bind(). Read the listening socket inode
+# from Linux procfs and require that it belongs to this unit's main process.
+# procfs prints IPv4 addresses in native byte order.
+service_owns_listener() {
+    local pid inodes fd target
+    pid=$(systemctl --user show --property=MainPID --value soulsteads-workboard.service) || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    inodes=$(awk -v address="$listen_address" '
+        toupper($2) == address && $4 == "0A" && $10 ~ /^[1-9][0-9]*$/ { print $10 }
+    ' "/proc/$pid/net/tcp" 2>/dev/null) || return 1
+    [[ -n $inodes ]] || return 1
+    for fd in "/proc/$pid/fd/"*; do
+        target=$(readlink -- "$fd" 2>/dev/null) || continue
+        if [[ $target =~ ^socket:\[([0-9]+)\]$ ]] &&
+           [[ $'\n'$inodes$'\n' == *$'\n'"${BASH_REMATCH[1]}"$'\n'* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 cleanup
 trap - EXIT
 if [[ $mode == --install-service ]]; then
+    read -r listen_address < <(printf '\177\000\000\001' | od -An -tx4)
+    printf -v listen_address '%s:%04X' "${listen_address^^}" 7878
     umask 077
     if $create_unit; then
         "$binary" --db "$database" --actor local-owner service install --user >/dev/null
@@ -217,13 +243,15 @@ if [[ $mode == --install-service ]]; then
     systemctl --user enable --now soulsteads-workboard.service
     for (( attempt=0; attempt<30; attempt++ )); do
         if systemctl --user is-active --quiet soulsteads-workboard.service &&
-           curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1; then
+           service_owns_listener &&
+           curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1 &&
+           service_owns_listener; then
             printf '%s\n' 'Workboard is ready: http://127.0.0.1:7878' 'Sign in with the browser key shown on fresh setup (or your existing key).'
             exit 0
         fi
         sleep .2
     done
-    printf '%s\n' 'Workboard did not become ready. Run: systemctl --user status soulsteads-workboard.service' >&2
+    printf '%s\n' 'Could not confirm the Workboard service is listening on 127.0.0.1:7878. Check that port 7878 is free and run: systemctl --user status soulsteads-workboard.service' >&2
     exit 1
 fi
 printf '%s\n' 'Open http://127.0.0.1:7878 and enter your Workboard key. Stop with Ctrl-C.' >&2
