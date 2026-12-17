@@ -336,6 +336,7 @@ def validate_max_length_labels(browser, origin, agent_key, cli):
             page.get_by_role("button", name="New issue").click()
             create = page.get_by_role("dialog", name="Create issue")
             create.get_by_label("Title", exact=True).fill(title)
+            create.get_by_text("More details", exact=True).click()
             create.get_by_label("New label", exact=True).fill(long_label)
             create.get_by_role("button", name="Add label", exact=True).click()
 
