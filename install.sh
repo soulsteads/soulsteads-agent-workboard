@@ -240,19 +240,31 @@ if [[ $mode == --install-service ]]; then
         "$binary" --db "$database" --actor local-owner service install --user >/dev/null
     fi
     systemctl --user daemon-reload
-    systemctl --user enable --now soulsteads-workboard.service
+    service_start_failed() {
+        # Cancel restart attempts only for a unit this invocation created.
+        # Keep the database and unit so setup can be retried without a new key.
+        if $create_unit; then
+            systemctl --user stop soulsteads-workboard.service ||
+                printf '%s\n' 'Could not stop the new Workboard service.' >&2
+        fi
+        printf '%s\n' 'Could not confirm the Workboard service is listening on 127.0.0.1:7878. Check that port 7878 is free and run: systemctl --user status soulsteads-workboard.service' >&2
+        exit 1
+    }
+    if ! systemctl --user start soulsteads-workboard.service; then
+        service_start_failed
+    fi
     for (( attempt=0; attempt<30; attempt++ )); do
         if systemctl --user is-active --quiet soulsteads-workboard.service &&
            service_owns_listener &&
            curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1 &&
            service_owns_listener; then
+            systemctl --user enable soulsteads-workboard.service
             printf '%s\n' 'Workboard is ready: http://127.0.0.1:7878' 'Sign in with the browser key shown on fresh setup (or your existing key).'
             exit 0
         fi
         sleep .2
     done
-    printf '%s\n' 'Could not confirm the Workboard service is listening on 127.0.0.1:7878. Check that port 7878 is free and run: systemctl --user status soulsteads-workboard.service' >&2
-    exit 1
+    service_start_failed
 fi
 printf '%s\n' 'Open http://127.0.0.1:7878 and enter your Workboard key. Stop with Ctrl-C.' >&2
 exec "$binary" --db "$database" web --listen 127.0.0.1:7878

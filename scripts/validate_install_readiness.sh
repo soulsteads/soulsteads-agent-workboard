@@ -26,8 +26,15 @@ set -eu
 [[ $1 == --user ]]
 shift
 case "$*" in
-    'show-environment'|'daemon-reload'|'enable --now soulsteads-workboard.service'|'is-active --quiet soulsteads-workboard.service') ;;
-    'show --property=MainPID --value soulsteads-workboard.service') printf '%s\n' "$WORKBOARD_TEST_MAINPID" ;;
+    'show-environment'|'daemon-reload'|'is-active --quiet soulsteads-workboard.service') ;;
+    'start soulsteads-workboard.service') printf '%s\n' start >>"$XDG_CONFIG_HOME/manager.log" ;;
+    'enable soulsteads-workboard.service'|'enable --now soulsteads-workboard.service')
+        printf '%s\n' enable >>"$XDG_CONFIG_HOME/manager.log"
+        touch "$XDG_CONFIG_HOME/enabled" ;;
+    'stop soulsteads-workboard.service') printf '%s\n' stop >>"$XDG_CONFIG_HOME/manager.log" ;;
+    'show --property=MainPID --value soulsteads-workboard.service')
+        printf '%s\n' probe >>"$XDG_CONFIG_HOME/manager.log"
+        printf '%s\n' "$WORKBOARD_TEST_MAINPID" ;;
     *) exit 2 ;;
 esac
 STUB
@@ -75,8 +82,10 @@ if "$binary" --db "$tmp/board.sqlite3" web --listen 127.0.0.1:7878 >"$tmp/bind.l
     exit 1
 fi
 grep -qi 'address already in use' "$tmp/bind.log"
-sleep 60 &
+sleep 90 &
 pending=$!
+original_config=$XDG_CONFIG_HOME
+export XDG_CONFIG_HOME="$tmp/new-config"
 if install_service "$pending" >"$tmp/install.log" 2>&1; then
     cat "$tmp/install.log" >&2
     echo 'Installer accepted an unrelated HTTP listener' >&2
@@ -87,4 +96,23 @@ if grep -Fq 'Workboard is ready:' "$tmp/install.log"; then
     cat "$tmp/install.log" >&2
     exit 1
 fi
-echo 'Readiness accepted the matching unit and rejected an unrelated listener'
+if [[ -e $XDG_CONFIG_HOME/enabled ]]; then
+    echo 'Installer enabled a new Workboard service that could not bind' >&2
+    exit 1
+fi
+[[ $(head -1 "$XDG_CONFIG_HOME/manager.log") == start ]]
+[[ $(tail -1 "$XDG_CONFIG_HOME/manager.log") == stop ]]
+[[ -f $tmp/board.sqlite3 && -f $XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service ]]
+
+export XDG_CONFIG_HOME="$original_config"
+[[ -f $XDG_CONFIG_HOME/enabled ]]
+[[ $(head -1 "$XDG_CONFIG_HOME/manager.log") == start ]]
+[[ $(tail -1 "$XDG_CONFIG_HOME/manager.log") == enable ]]
+: >"$XDG_CONFIG_HOME/manager.log"
+if install_service "$pending" >"$tmp/install.log" 2>&1; then
+    echo 'Installer accepted an unrelated listener for an existing service' >&2
+    exit 1
+fi
+[[ -f $XDG_CONFIG_HOME/enabled ]]
+! grep -E '^(stop|enable)$' "$XDG_CONFIG_HOME/manager.log" || exit 1
+echo 'Readiness and enablement verified for healthy, failed-new, and existing services'

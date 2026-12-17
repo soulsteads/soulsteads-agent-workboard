@@ -230,9 +230,10 @@ Use HTTPS when making the service accessible beyond localhost.
 
 The [README quickstart](../README.md#quickstart) uses a regular Linux user
 session with systemd. Run it without sudo. The installer verifies that the
-Workboard process owns its localhost listener before reporting it ready. If
-port 7878 is already occupied, stop or reconfigure the other service before
-rerunning setup.
+Workboard process owns its localhost listener before enabling it at sign-in.
+If a new service cannot start, the installer stops it without removing the
+database or replacing an existing service. Free port 7878, then rerun setup
+to use the same board and key.
 
 The downloaded release requires
 Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
