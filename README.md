@@ -1,15 +1,15 @@
 # Soulsteads Agent Workboard
 
+![Agent Workboard — See who owns the next step.](assets/masthead.svg)
+
+**[Quickstart](#quickstart) · [Operations](docs/operations.md) · [All guides](docs/guide.md)**
+
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
-
-[Documentation](docs/operations.md)
 
 **Keep agent work visible and actionable in a local, auditable board.** Workboard helps teams track tasks and coordinate agent execution without hiding the underlying state.
 
 **Scope:** Workboard coordinates task ownership and status; Forge executes workflows. Use Workboard to decide what should be done and who owns it, then follow [Operations](docs/operations.md) to configure and run the board.
-
-[Operations](docs/operations.md) · [Architecture](docs/ARCHITECTURE.md) · [Validation](docs/validation.md)
 
 ## What you can do
 
@@ -271,7 +271,9 @@ transition map, filters, pagination, sprint rules, and error codes.
 ## Find work
 
 `issue_search` finds issues by what they say and by their fields, best match first.
-Give it a `query`, or the name of a `saved` search:
+Give it a `query`, or the name of a `saved` search. The Issue board's **Search issues**
+box is a local filter for keys, titles, descriptions, labels, and acceptance
+criteria in that project. Use `issue_search` for full-text search, including comments.
 
 ```bash
 soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:ready -flaky"}'
@@ -280,10 +282,10 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | Query | Meaning |
 | --- | --- |
 | `lease timeout` | Every word must match: title, description, labels, criteria, key or any comment. Words are stemmed, so `claims` finds `claiming`. |
-| `"lease timeout"` | An exact phrase. |
-| `sched*` | Any word starting with `sched`. |
+| `"lease timeout"` | Adjacent words in order, matched by stem. Quoting does not turn off stemming. |
+| `sched*` | Prefix on stemmed words, not literal spelling. For example, `running*` can match `Run` and `Runner`. |
 | `retry OR backoff` | Either word (`OR` in capitals). |
-| `-flaky` `-"known issue"` | Exclude matches; needs at least one word to search for. |
+| `-flaky` `-"known issue"` | Exclude matches across all alternatives. Put a positive term immediately after `OR`; for example, `packing OR shipping -draft`. |
 | `AG-12` | An issue key. |
 | `state:ready` `kind:bug` `priority:high` | Structured filters, combined with AND. Values are those of the JSON API; `in-progress` is accepted for `in_progress`. |
 | `project:AG` `sprint:ID` `parent:AG-1` `label:rust` | More filters. Quote a value with spaces: `label:"needs review"`. Double a literal quote inside: `label:"triage ""urgent"" queue"`. |
@@ -291,8 +293,9 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | `is:actionable` | Ready to start: ready, not an epic, unblocked, and with an open parent if it has one. |
 
 Each result has the `issue`, a `score` (higher is better), and a `snippet` with the
-matched words in `[brackets]`. A match in the title outranks one in the description,
-which outranks one in a comment. Results page with `offset` and `limit`, and report
+matched words in `[brackets]`. Title matches are weighted more heavily than description or comment matches.
+BM25 also considers term frequency and the amount of indexed text in each issue,
+so a description match can still rank above a title match. Results page with `offset` and `limit`, and report
 `total` and `next_offset` as `issue_list` does. A mistake is reported, not ignored: an
 unknown filter such as `statee:ready` is an error that lists the valid ones, and
 `"error:timeout"` in quotes searches for that text. User text is never passed to the
@@ -504,12 +507,23 @@ scripts/build-deb.sh dist/debian
 
 The package installs `soulsteads-workboard` under `/usr/bin` and preserves the release
 license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`
-from the checkout. Installation does not create or start a service. A build
-reflects the build host’s library ABI; use one of the stated distributions for
+from the checkout. Installation does not create or start a service. A build reflects the build host’s library ABI; use one of the stated distributions for
 portable artifacts. Published releases include `.deb` packages and Linux archives
 for amd64 (x86-64) and arm64 (64-bit ARM), with one `SHA256SUMS` file. Pull requests
 and manual runs provide both `.deb` files as CI artifacts without publishing a
 release. Choose the package that matches `dpkg --print-architecture`.
+
+## macOS archive qualification
+
+The CI workflow builds a private Apple Silicon (`arm64`) archive candidate on a
+native macOS runner. It verifies the archive checksum, extracts and runs the
+packaged executable, and performs one initial project creation/read-back against
+a disposable SQLite database. CI verifies the archive and its `SHA256SUMS` file on
+the runner; they are not uploaded or retained after the job and are not release
+assets or supported downloads. Archive creation preserves the project and
+third-party dependency notices. It does not install, register, or start a service.
+The builder is `scripts/build-macos-bundle.sh` and requires an existing scratch
+folder on an Apple Silicon Mac.
 
 ## License
 

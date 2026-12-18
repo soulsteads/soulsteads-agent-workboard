@@ -1,5 +1,9 @@
 name: validate
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 jobs:
   rust-mcp-and-web:
     runs-on: ubuntu-latest
@@ -9,6 +13,14 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: astral-sh/setup-uv@v6
+      - name: Cache compiled Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        continue-on-error: true
+        with:
+          prefix-key: workboard-test-v1
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
+          cache-bin: 'false'
+          save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -21,3 +33,34 @@ jobs:
           name: web-browser-qa
           path: artifacts/web
           if-no-files-found: ignore
+
+  macos-archive-qualification:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Build native Apple Silicon candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/workboard-macos"
+          scripts/build-macos-bundle.sh "$RUNNER_TEMP/workboard-macos"
+      - name: Verify archived executable and isolated initial operation
+        run: |
+          cd "$RUNNER_TEMP/workboard-macos"
+          shasum -a 256 -c SHA256SUMS
+          mkdir extracted
+          ditto -x -k soulsteads-agent-workboard-macos-arm64.zip extracted
+          binary="$PWD/extracted/soulsteads-agent-workboard-macos-arm64/soulsteads-workboard"
+          "$binary" --version
+          db="$RUNNER_TEMP/workboard-macos/first-run.sqlite3"
+          "$binary" --db "$db" --actor qa run '{"op":"agent_register","id":"qa","name":"Archive QA"}'
+          "$binary" --db "$db" --actor qa run '{"op":"project_create","key":"QA","name":"Archive qualification"}'
+          projects=$("$binary" --db "$db" --actor qa run '{"op":"project_list"}')
+          printf '%s\n' "$projects"
+          grep -F '"key":"QA"' <<< "$projects"
+          test -f "$db"
+          printf 'Verified macOS archive and disposable Workboard database.\n'

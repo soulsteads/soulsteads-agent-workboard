@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (selector) => document.querySelector(selector);
+// Local-only select value. Agent IDs cannot contain a colon.
+const unassignedFilterValue = ":unassigned";
 const states = [
   "backlog",
   "ready",
@@ -20,13 +22,37 @@ const stateNames = {
   canceled: "Canceled",
 };
 const kindSymbols = {
-  epic: "ϟ",
-  story: "▤",
-  task: "✓",
-  bug: "◆",
-  subtask: "↳",
-  spike: "◇",
+  epic: "M14 2 4 14H11L10 22 20 10H13Z",
+  story: "M4 4H20V20H4ZM8 9H16M8 14H14",
+  task: "M4 12 10 18 20 6",
+  bug: "M7 7H17V15A5 5 0 0 1 7 15ZM8 3 10 7M16 3 14 7M3 10H7M17 10H21M3 17 7 15M17 15 21 17M12 12V20",
+  subtask: "M5 4V15H20M15 10 20 15 15 20",
+  spike: "M12 2 22 12 12 22 2 12Z",
 };
+const viewSymbols = {
+  board: "M5 3.5H19Q21 3.5 21 5.5V18.5Q21 20.5 19 20.5H5Q3 20.5 3 18.5V5.5Q3 3.5 5 3.5ZM7.5 8V14M12 8V16.5M16.5 8V11",
+  agents: "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19Q4 14 12 14T20 19V21",
+  activity: "M2 12H7L10 4 14 20 17 12H22",
+  search: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15 21 21",
+};
+function symbol(drawing) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "1em");
+  svg.setAttribute("height", "1em");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", drawing);
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("stroke-width", "1.9");
+  svg.append(path);
+  return svg;
+}
 const params = new URLSearchParams(location.search);
 let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
@@ -44,6 +70,8 @@ let streamToken = "";
 let streamAbort = null;
 let wakeTimer = 0;
 let detailKey = null;
+let detailBoardOpener = null;
+let createIssueOpener = null;
 let detail = null;
 let detailVersion = 0;
 let detailSignature = "";
@@ -53,6 +81,7 @@ let activityCursor = null;
 let activityLoaded = false;
 let serverOffset = 0;
 let metricsExpired = -1;
+const agentWorkloads = new WeakMap();
 let writerAgent = null;
 let writerAuthVersion = -1;
 let issueActionNotice = "";
@@ -90,13 +119,14 @@ function h(tag, props = {}, ...children) {
   }
   return node;
 }
-function empty(title, message, icon = "▦") {
+function empty(title, message, icon = viewSymbols.board, action = null) {
   return h(
     "div",
     { className: "empty-state" },
-    h("div", { className: "empty-icon", "aria-hidden": "true" }, icon),
+    h("div", { className: "empty-icon", "aria-hidden": "true" }, symbol(icon)),
     h("h2", {}, title),
     h("p", {}, message),
+    action,
   );
 }
 function initials(name) {
@@ -125,7 +155,7 @@ function kindBadge(kind) {
     h(
       "span",
       { className: `kind-symbol ${kind}`, "aria-hidden": "true" },
-      kindSymbols[kind] || "◇",
+      symbol(Object.hasOwn(kindSymbols, kind) ? kindSymbols[kind] : kindSymbols.spike),
     ),
     kind,
   );
@@ -170,10 +200,10 @@ function timeNode(ts) {
     age(ts),
   );
 }
-function issueLink(key, title) {
+function issueLink(key, title, props = {}) {
   return h(
     "button",
-    { className: "issue-link", onClick: () => openIssue(key) },
+    { className: "issue-link", onClick: () => openIssue(key), ...props },
     title || key,
   );
 }
@@ -218,10 +248,13 @@ async function api(path, key = token, admin = adminSession) {
   }
   return response.json();
 }
+function canCreateIssue() {
+  return Boolean(writerAgent && token && !adminSession && selectedProject && snapshot?.project === selectedProject);
+}
 function syncManagementAccess() {
   const canManage = Boolean(token && writerAgent && !adminSession);
   const projectReady = Boolean(selectedProject && snapshot?.project === selectedProject);
-  $("#create-issue").hidden = !canManage || !projectReady;
+  $("#create-issue").hidden = !canCreateIssue() || snapshot.issues.length === 0;
   $("#create-sprint-form").hidden = !projectReady;
   $("#planning-forms").hidden = !canManage;
   $("#read-only-hint").hidden = canManage || !token || Boolean(adminSession);
@@ -291,9 +324,15 @@ async function postCommand(command, credential, key) {
   return response.json();
 }
 function setManagementStatus(form, message, kind = "") {
-  const status = form.querySelector("[data-form-status]") ||
+  const sprint = form.dataset.sprintTransition;
+  // A live overview can replace sprint cards while their command is pending.
+  // The planning notice is outside that subtree and is cleared on context changes.
+  const status = sprint !== undefined ? $("#planning-status") : form.querySelector("[data-form-status]") ||
     (form.id === "create-issue-form" ? $("#create-issue-status") : null);
   if (!status) return;
+  setNotice(status, sprint === undefined ? message : `${sprint}: ${message}`, kind);
+}
+function setNotice(status, message, kind = "") {
   status.textContent = message;
   if (kind === "error") status.dataset.error = "true";
   else delete status.dataset.error;
@@ -386,7 +425,7 @@ function authPrompt(message = "") {
   issueActionNotice = "";
   if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
   $("#planning-tools").hidden = true;
-  $("#planning-status").textContent = "";
+  setNotice($("#planning-status"), "");
   for (const id of ["create-issue-form", "create-project-form", "create-sprint-form"]) {
     const form = $("#" + id);
     form.reset();
@@ -499,7 +538,7 @@ function updateSelectors() {
   replaceOptions(
     $("#assignee"),
     [
-      ["__unassigned", "Unassigned"],
+      [unassignedFilterValue, "Unassigned"],
       ...snapshot.agents.map((a) => [
         a.id,
         a.name + (a.active ? "" : " (inactive)"),
@@ -661,56 +700,59 @@ function filteredIssues() {
   return snapshot.issues.filter(
     (i) =>
       (!search ||
-        `${i.key} ${i.title} ${i.description} ${i.labels.join(" ")}`
+        `${i.key} ${i.title} ${i.description} ${i.labels.join(" ")} ${i.acceptance_criteria.join(" ")}`
           .toLowerCase()
           .includes(search)) &&
       (!assignee ||
-        (assignee === "__unassigned"
+        (assignee === unassignedFilterValue
           ? !i.assignee
           : i.assignee === assignee)) &&
       (!$("#kind").value || i.kind === $("#kind").value) &&
       (!$("#sprint").value || i.sprint === $("#sprint").value),
   );
 }
-function renderMetrics() {
+function isWorkingIssue(issue) {
+  return issue.state === "in_progress" || issue.state === "in_review";
+}
+function leaseExpired(issue, now) {
+  return Boolean(issue.lease && issue.lease.expires_at * 1000 <= now);
+}
+function renderMetrics(now = Date.now() + serverOffset) {
   const issues = snapshot.issues;
-  const working = issues.filter((i) =>
-    ["in_progress", "in_review"].includes(i.state),
-  );
+  const working = issues.filter(isWorkingIssue);
+  const inFlight = working.filter((i) => !leaseExpired(i, now));
   const done = issues.filter((i) => i.state === "done").length;
   const blocked = issues.filter((i) => i.state === "blocked").length;
-  const expired = working.filter(
-    (i) => i.lease && i.lease.expires_at * 1000 <= Date.now() + serverOffset,
-  ).length;
+  const expired = working.length - inFlight.length;
   metricsExpired = expired;
-  const busy = new Set(working.map((i) => i.assignee).filter(Boolean));
+  const busy = new Set(inFlight.map((i) => i.assignee).filter(Boolean));
   const metrics = [
     [
       "Total issues",
       issues.length,
       `${issues.filter((i) => i.kind === "epic").length} epics · ${issues.filter((i) => i.kind === "bug").length} bugs`,
-      "▦",
+      viewSymbols.board,
       false,
     ],
     [
       "Agents at work",
       busy.size,
       `${snapshot.agents.filter((a) => a.active).length} active agents in the workspace`,
-      "◉",
+      viewSymbols.agents,
       false,
     ],
     [
       "In flight",
-      working.length,
+      inFlight.length,
       `${blocked} blocked${expired ? ` · ${expired} expired ${expired === 1 ? "lease" : "leases"}` : " · progressing through the board"}`,
-      "↗",
+      viewSymbols.activity,
       blocked + expired > 0,
     ],
     [
       "Completed",
       done,
       `${issues.length ? Math.round((done / issues.length) * 100) : 0}% of project issues are done`,
-      "✓",
+      kindSymbols.task,
       false,
     ],
   ];
@@ -726,7 +768,7 @@ function renderMetrics() {
           h(
             "span",
             { className: "metric-symbol", "aria-hidden": "true" },
-            icon,
+            symbol(icon),
           ),
         ),
         h("div", { className: "metric-value" }, value),
@@ -746,15 +788,22 @@ function leaseNode(lease) {
   });
 }
 function updateLeases() {
+  const now = Date.now() + serverOffset;
   if (snapshot) {
     const expired = snapshot.issues.filter(
-      (i) => i.lease && i.lease.expires_at * 1000 <= Date.now() + serverOffset,
+      (i) => isWorkingIssue(i) && leaseExpired(i, now),
     ).length;
-    if (expired !== metricsExpired) renderMetrics();
+    if (expired !== metricsExpired) renderMetrics(now);
+    if (view === "agents") {
+      document.querySelectorAll(".agent-card").forEach((card) => {
+        const workload = agentWorkloads.get(card);
+        if (workload) updateAgentWorkload(workload, now);
+      });
+    }
   }
   document.querySelectorAll("[data-expires]").forEach((node) => {
     const seconds = Math.ceil(
-      Number(node.dataset.expires) - (Date.now() + serverOffset) / 1000,
+      Number(node.dataset.expires) - now / 1000,
     );
     node.classList.toggle("expired", seconds <= 0);
     node.textContent =
@@ -764,13 +813,20 @@ function updateLeases() {
   });
 }
 function issueCard(issue) {
+  // A review outcome describes the current submission, not a workflow state.
+  const review = issue.review && issue.review.submission_id === issue.submission?.id ? issue.review : null;
+  const reviewOutcome = issue.state !== "in_review" ? null
+    : !review ? "Waiting for review"
+    : review.approved ? "Approved" : "Changes requested";
+  const reviewId = reviewOutcome ? `card-review-${issue.key}` : null;
   return h(
     "button",
     {
       className: "issue-card",
-      onClick: () => openIssue(issue.key),
+      onClick: () => openIssue(issue.key, {fromBoardCard: true}),
       "data-focus": issue.key,
       "aria-label": `${issue.key}: ${issue.title}`,
+      "aria-describedby": reviewId,
     },
     h(
       "div",
@@ -779,6 +835,7 @@ function issueCard(issue) {
       h("span", { className: "mono" }, issue.key),
     ),
     h("div", { className: "card-title" }, issue.title),
+    reviewOutcome ? h("span", { className: "card-review", id: reviewId }, reviewOutcome) : null,
     issue.labels.length
       ? h(
           "div",
@@ -802,21 +859,31 @@ function issueCard(issue) {
 }
 function renderBoard() {
   const items = filteredIssues();
+  const firstIssueActionFocused = document.activeElement?.id === "create-first-issue";
   $("#issue-count").textContent =
     `${items.length}${items.length !== snapshot.issues.length ? ` / ${snapshot.issues.length}` : ""}`;
   if (!snapshot.issues.length) {
     $("#content").replaceChildren(
       empty(
-        "A little quiet. Ready for what’s next.",
-        "When your agents create issues in this project, their work will appear here.",
+        "No issues yet",
+        canCreateIssue()
+          ? "Create an issue to start tracking work in this project."
+          : "Issues will appear here when an agent or a teammate creates one.",
+        viewSymbols.board,
+        canCreateIssue()
+          ? h("button", { id: "create-first-issue", className: "management-primary",
+              type: "button", onClick: openCreateIssue }, "Create issue")
+          : null,
       ),
     );
   } else if (!items.length) {
     $("#content").replaceChildren(
       empty(
         "No matching issues",
-        "Try another search or clear the filters to see all project work.",
-        "⌕",
+        $("#search").value.trim()
+          ? "The board filters keys, titles, descriptions, labels, and acceptance criteria. Use issue_search for full-text search, including comments. Try another search or clear the filters."
+          : "Try another search or clear the filters to see all project work.",
+        viewSymbols.search,
       ),
     );
   } else {
@@ -861,6 +928,9 @@ function renderBoard() {
         .find((n) => n.dataset.focus === focused)
         ?.focus({ preventScroll: true });
   }
+  if (firstIssueActionFocused) {
+    ($("#create-first-issue") || $(".issue-card") || $("#project"))?.focus({ preventScroll: true });
+  }
   $("#clear-filters").hidden = !(
     $("#search").value ||
     $("#assignee").value ||
@@ -868,31 +938,51 @@ function renderBoard() {
     $("#sprint").value
   );
 }
+function updateAgentWorkload(workload, now) {
+  const { active, working, status, flightCount, recovery } = workload;
+  const expired = working.filter((i) => leaseExpired(i, now)).length;
+  if (workload.expired === expired) return;
+  workload.expired = expired;
+  const inFlight = working.length - expired;
+  status.textContent = !active ? "Inactive" : inFlight ? "Working"
+    : expired ? "Awaiting recovery" : "Available";
+  status.classList.toggle("recovering", active && !inFlight && expired > 0);
+  flightCount.textContent = inFlight;
+  recovery.hidden = expired === 0;
+  recovery.textContent = expired
+    ? `${expired} expired ${expired === 1 ? "lease" : "leases"} · awaiting recovery`
+    : "";
+}
 function renderAgents() {
+  const content = $("#content");
+  const active = document.activeElement;
+  const focusedIssue = content.contains(active) ? active?.dataset.agentIssue : null;
   $("#issue-count").textContent = snapshot.agents.length;
   if (!snapshot.agents.length) {
     $("#content").replaceChildren(
       empty(
         "No agents registered",
         "Registered agents and their project workloads will appear here.",
-        "◉",
+        viewSymbols.agents,
       ),
     );
+    if (focusedIssue) $('[data-view="agents"]')?.focus({ preventScroll: true });
     return;
   }
-  $("#content").replaceChildren(
+  content.replaceChildren(
     h(
       "div",
       { className: "agent-grid" },
       snapshot.agents.map((agent) => {
         const assigned = snapshot.issues.filter((i) => i.assignee === agent.id);
-        const working = assigned.filter((i) =>
-          ["in_progress", "in_review"].includes(i.state),
-        );
+        const working = assigned.filter(isWorkingIssue);
         const open = assigned.filter(
           (i) => !["done", "canceled"].includes(i.state),
         );
-        return h(
+        const status = h("span", { className: `agent-status${agent.active ? "" : " inactive"}` });
+        const flightCount = h("strong");
+        const recovery = h("div", { className: "lease-note expired", hidden: true });
+        const card = h(
           "article",
           { className: "agent-card" },
           h(
@@ -905,15 +995,7 @@ function renderAgents() {
               h("h3", {}, agent.name),
               h("div", { className: "mono" }, agent.id),
             ),
-            h(
-              "span",
-              { className: `agent-status${agent.active ? "" : " inactive"}` },
-              agent.active
-                ? working.length
-                  ? "Working"
-                  : "Available"
-                : "Inactive",
-            ),
+            status,
           ),
           h(
             "div",
@@ -927,18 +1009,19 @@ function renderAgents() {
           h(
             "div",
             { className: "workload" },
+            h("div", {}, flightCount, "in flight"),
             ...[
-              [working.length, "in flight"],
               [open.length, "open"],
               [assigned.filter((i) => i.state === "done").length, "done"],
             ].map(([n, label]) => h("div", {}, h("strong", {}, n), label)),
           ),
+          recovery,
           h(
             "div",
             { className: "agent-issues" },
             open
               .slice(0, 6)
-              .map((i) => issueLink(i.key, `${i.key} · ${i.title}`)),
+              .map((i) => issueLink(i.key, `${i.key} · ${i.title}`, { "data-agent-issue": i.key })),
             open.length > 6
               ? h(
                   "button",
@@ -954,9 +1037,16 @@ function renderAgents() {
               : null,
           ),
         );
+        agentWorkloads.set(card, { active: agent.active, working, status, flightCount, recovery });
+        return card;
       }),
     ),
   );
+  if (focusedIssue && !active.isConnected && document.activeElement === document.body) {
+    const replacement = [...content.querySelectorAll("[data-agent-issue]")]
+      .find((button) => button.dataset.agentIssue === focusedIssue);
+    (replacement || $('[data-view="agents"]'))?.focus({ preventScroll: true });
+  }
 }
 const actionNames = {
   issue_created: "created an issue",
@@ -1019,7 +1109,7 @@ function renderActivity() {
       empty(
         "No activity yet",
         "Claims, updates, comments and state changes will appear here as agents work.",
-        "↗",
+        viewSymbols.activity,
       ),
     );
     return;
@@ -1160,17 +1250,15 @@ function renderPlanning() {
       next === "active" && active ? "Complete the active sprint first." : "";
     const form = writerAgent && next ? h("form", {
       className: "management-form",
+      "data-sprint-transition": sprint.name,
       onSubmit: (event) => {
         event.preventDefault();
         if (reason) return;
-        const notice = `${sprint.name}: ${labels[next]}.`;
         submitManagementCommand(event.currentTarget,
-          { op: "sprint_transition", id: sprint.id, state: next }, notice, null,
-          () => { $("#planning-status").textContent = notice; });
+          { op: "sprint_transition", id: sprint.id, state: next }, `${labels[next]}.`, null);
       },
     }, reason ? h("p", { className: "muted prose" }, reason) : null,
-      h("button", { type: "submit", className: "management-secondary", disabled: Boolean(reason) }, next === "active" ? "Start sprint" : "Complete sprint"),
-      h("p", { className: "management-status", "data-form-status": "", role: "status" })) : null;
+      h("button", { type: "submit", className: "management-secondary", disabled: Boolean(reason) }, next === "active" ? "Start sprint" : "Complete sprint")) : null;
     return h("article", { className: "management-panel", "aria-label": sprint.name },
       h("h3", {}, sprint.name), h("p", {}, labels[sprint.state]),
       h("p", { className: "muted prose" }, `${open} open ${open === 1 ? "issue" : "issues"}`),
@@ -1205,6 +1293,29 @@ function detailSection(label, content) {
     h("h3", {}, label),
     content,
   );
+}
+function artifactUrl(reference) {
+  if (!/^https?:\/\/[^/\\]/i.test(reference) || /[\u0000-\u0020\u007f\\]/.test(reference)) return null;
+  try {
+    const url = new URL(reference);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      url.hostname && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+function submittedEvidence(items) {
+  return h("ul", { className: "evidence-list" }, items.map(({ reference, summary }) => {
+    const href = artifactUrl(reference);
+    return h("li", {},
+      h("p", { className: "prose" }, summary),
+      h("code", { className: "evidence-reference" }, reference),
+      href ? h("a", {
+        href, target: "_blank", rel: "noopener noreferrer",
+        "aria-label": `Open artifact: ${summary} (opens in new tab)`,
+      }, "Open artifact") : null,
+    );
+  }));
 }
 function commentHistory() {
   const items = detail.comments.items;
@@ -1305,13 +1416,106 @@ function managementField(label, control) {
 function formValue(form, name) {
   return form.elements.namedItem(name)?.value?.trim() || "";
 }
-function splitLines(value) {
-  return value.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
+const issueLabelReaders = new WeakMap();
+function issueLabelEditor(existing = []) {
+  const labels = [...existing];
+  const input = h("input", { type: "text", autocomplete: "off" });
+  const list = h("ul", { "aria-label": "Issue labels" });
+  const field = h("fieldset", { className: "management-field", "data-issue-label-editor": "" },
+    h("legend", {}, "Labels"), list, managementField("New label", input),
+    h("button", { type: "button", className: "management-secondary", onClick: add }, "Add label"));
+  function markChanged() {
+    draw();
+    input.focus();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  function draw() {
+    list.hidden = !labels.length;
+    list.replaceChildren(...labels.map((label, index) => h("li", {},
+      h("span", {}, label), " ",
+      h("button", {
+        type: "button", className: "management-secondary", "aria-label": `Remove label ${label}`,
+        onClick: () => { labels.splice(index, 1); markChanged(); },
+      }, "Remove"))));
+  }
+  function add() {
+    const label = input.value.trim();
+    if (!label) { input.focus(); return; }
+    labels.push(label);
+    input.value = "";
+    markChanged();
+  }
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    add();
+  });
+  issueLabelReaders.set(field, () => {
+    const pending = input.value.trim();
+    return pending ? [...labels, pending] : [...labels];
+  });
+  draw();
+  return field;
+}
+function readIssueLabels(form) {
+  return issueLabelReaders.get(form.querySelector("[data-issue-label-editor]"))();
 }
 function priorityOptions(selected) {
   return ["low", "medium", "high", "critical"].map((value) =>
     h("option", { value, selected: value === selected }, value[0].toUpperCase() + value.slice(1)),
   );
+}
+const issueCriteriaReaders = new WeakMap();
+function acceptanceCriteriaEditor(existing = []) {
+  const list = h("div", { className: "management-form" });
+  const fields = [];
+  const add = h("button", { type: "button", className: "management-secondary", onClick: () => appendCriterion() }, "Add criterion");
+  const fieldset = h("fieldset", { className: "management-field", "data-issue-criteria-editor": "" },
+    h("legend", {}, "Acceptance criteria"), list, add);
+
+  function changed() {
+    fields.forEach(({ label, remove }, index) => {
+      label.textContent = `Criterion ${index + 1}`;
+      remove.setAttribute("aria-label", `Remove criterion ${index + 1}`);
+    });
+    fieldset.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function appendCriterion(original, interactive = true) {
+    const label = h("span", {}, `Criterion ${fields.length + 1}`);
+    const input = h("textarea", { rows: 3 });
+    input.value = original ?? "";
+    const initial = input.value;
+    const remove = h("button", {
+      type: "button", className: "management-secondary", "aria-label": `Remove criterion ${fields.length + 1}`,
+      onClick: () => {
+        const index = fields.findIndex(entry => entry.row === row);
+        fields.splice(index, 1);
+        row.remove();
+        changed();
+        (fields[index]?.input ?? fields.at(-1)?.input ?? add).focus();
+      },
+    }, "Remove");
+    const row = h("div", { className: "management-field" }, h("label", { className: "management-field" }, label, input), remove);
+    fields.push({ row, label, input, remove, original, initial });
+    list.append(row);
+    if (interactive) {
+      changed();
+      input.focus();
+    }
+  }
+
+  if (existing.length) existing.forEach(value => appendCriterion(value, false));
+  else appendCriterion(undefined, false);
+  issueCriteriaReaders.set(fieldset, () => fields.flatMap(({ input, original, initial }) => {
+    if (original !== undefined && input.value === initial) return [original];
+    return input.value.trim() ? [input.value] : [];
+  }));
+  return fieldset;
+}
+
+function readAcceptanceCriteria(form) {
+  return issueCriteriaReaders.get(form.querySelector("[data-issue-criteria-editor]"))();
 }
 function issueEditForm(issue) {
   const canEditSprint = snapshot?.project === issue.project;
@@ -1353,10 +1557,9 @@ function issueEditForm(issue) {
           };
           update("title", formValue(form, "title"), issue.title.trim());
           update("description", form.elements.namedItem("description").value, issue.description.replace(/\r\n?/g, "\n"));
-          update("acceptance_criteria", splitLines(form.elements.namedItem("acceptance_criteria").value), splitLines(issue.acceptance_criteria.join("\n")));
+          update("acceptance_criteria", readAcceptanceCriteria(form), issue.acceptance_criteria);
           update("priority", formValue(form, "priority"), issue.priority);
-          const labels = (value) => value.split(",").map((part) => part.trim()).filter(Boolean);
-          update("labels", labels(formValue(form, "labels")), labels(issue.labels.join(",")));
+          update("labels", readIssueLabels(form), issue.labels);
           optional("estimate", estimateText ? Number(estimateText) : null);
           optional("parent", parent || null);
           if (canEditSprint) optional("sprint", sprint || null);
@@ -1372,12 +1575,12 @@ function issueEditForm(issue) {
       field("title", "Title", issue.title, "text", { required: true, maxlength: 300, "aria-label": "Title" }),
       textarea("description", "Description", issue.description, 4),
       managementField("Priority", h("select", { name: "priority", "aria-label": "Priority" }, ...priorityOptions(issue.priority))),
-      textarea("acceptance_criteria", "Acceptance criteria (one per line)", (issue.acceptance_criteria || []).join("\n")),
-      field("labels", "Labels (comma separated)", (issue.labels || []).join(", ")),
+      acceptanceCriteriaEditor(issue.acceptance_criteria),
+      issueLabelEditor(issue.labels),
       h(
         "div",
         { className: "management-grid" },
-        field("estimate", "Estimate", issue.estimate, "number", { min: 0, step: "0.25", "aria-label": "Estimate" }),
+        field("estimate", "Estimate", issue.estimate, "number", { min: 0, step: "any", "aria-label": "Estimate" }),
         canEditSprint ? managementField("Sprint", h("select", { name: "sprint", "aria-label": "Sprint" }, ...sprintOptions)) :
           h("small", {}, `Select project ${issue.project} to edit sprint membership.`),
       ),
@@ -1583,7 +1786,8 @@ function populateCreateIssueOptions() {
   const form = $("#create-issue-form");
   const current = snapshot.projects.find((item) => item.key === selectedProject);
   const project = form.elements.namedItem("project");
-  project.replaceChildren(h("option", { value: current.key }, `${current.key} · ${current.name}`));
+  project.value = current.key;
+  $("#create-issue-project-context").textContent = `Project: ${current.key} · ${current.name}`;
   const assignee = form.elements.namedItem("assignee");
   assignee.replaceChildren(
     h("option", { value: "", selected: true }, "Unassigned"),
@@ -1595,12 +1799,16 @@ function populateCreateIssueOptions() {
     ...snapshot.sprints.filter((item) => item.state !== "completed").map((item) => h("option", { value: item.id }, `${item.name} · ${item.state}`)),
   );
 }
-function openCreateIssue() {
-  if (!writerAgent || !token || adminSession || !selectedProject || snapshot?.project !== selectedProject) return;
+function openCreateIssue(event) {
+  if (!canCreateIssue()) return;
+  createIssueOpener = { id: event.currentTarget.id, project: selectedProject, auth: authVersion };
   const form = $("#create-issue-form");
   form.reset();
+  $("#create-issue-details").open = false;
+  $("#create-issue-criteria").replaceChildren(acceptanceCriteriaEditor());
   delete form.dataset.dirty;
   populateCreateIssueOptions();
+  $("#create-issue-labels").replaceChildren(issueLabelEditor());
   setManagementStatus(form, "");
   $("#create-issue-dialog").showModal();
   form.elements.namedItem("title").focus();
@@ -1615,11 +1823,11 @@ function createIssueFormSubmit(event) {
     kind: formValue(form, "kind"),
     title: formValue(form, "title"),
     description: form.elements.namedItem("description").value,
-    acceptance_criteria: splitLines(form.elements.namedItem("acceptance_criteria").value),
+    acceptance_criteria: readAcceptanceCriteria(form),
     assignee: formValue(form, "assignee") || null,
     parent: formValue(form, "parent") || null,
     sprint: formValue(form, "sprint") || null,
-    labels: formValue(form, "labels").split(",").map((part) => part.trim()).filter(Boolean),
+    labels: readIssueLabels(form),
     estimate: estimateText ? Number(estimateText) : null,
     priority: formValue(form, "priority"),
   };
@@ -1763,7 +1971,7 @@ function renderDetail() {
   if (i.submission) {
     nodes.push(detailSection("Submitted evidence", h("div", {},
       h("p", {className: "prose"}, `${i.submission.actor} · revision ${i.submission.revision}: ${i.submission.summary}`),
-      h("pre", {className: "metadata"}, JSON.stringify(i.submission.evidence, null, 2)),
+      submittedEvidence(i.submission.evidence),
       h("details", {}, h("summary", {}, "Submitted issue snapshot"), h("pre", {className: "metadata"}, JSON.stringify(i.submission.issue_snapshot, null, 2))))));
   }
   if (i.review) {
@@ -1779,6 +1987,12 @@ function renderDetail() {
   $("#issue-dialog").scrollTop = scroll;
   updateLeases();
 }
+function focusedDetailEditor() {
+  const active = document.activeElement;
+  if (!active || !$("#detail-content").contains(active)) return false;
+  const editor = active.closest("form, .management-panel > summary");
+  return Boolean(editor && editor.dataset.saving !== "readback");
+}
 async function refreshDetail({ discardEdits = false } = {}) {
   const requested = detailKey;
   const version = detailVersion;
@@ -1793,7 +2007,7 @@ async function refreshDetail({ discardEdits = false } = {}) {
     const discard = discardEdits && draft === detailDraft;
     if (!discard && detailSignature === next) return;
     if ($("#detail-content form[data-saving='true']") ||
-        (!discard && $("#detail-content form[data-dirty]"))) {
+        (!discard && ($("#detail-content form[data-dirty]") || focusedDetailEditor()))) {
       $("#detail-stale").hidden = false;
       return;
     }
@@ -1833,7 +2047,7 @@ function canDismissDraft(dialog, message) {
   if (dialog.querySelector("form[data-saving='true']")) return false;
   return !dialog.querySelector("form[data-dirty]") || confirm(message);
 }
-function openIssue(key) {
+function openIssue(key, {fromBoardCard = false} = {}) {
   const dialog = $("#issue-dialog");
   if (dialog.open && !canDismissDraft(dialog, "Discard unsaved edits and open the linked issue?")) return;
   $("#detail-stale").hidden = true;
@@ -1848,7 +2062,10 @@ function openIssue(key) {
     h("h2", { id: "detail-title" }, "Loading issue…"),
   );
   $("#issue-dialog").scrollTop = 0;
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    detailBoardOpener = fromBoardCard ? { key, project: selectedProject, auth: authVersion } : null;
+    dialog.showModal();
+  }
   updateUrl();
   refreshDetail();
 }
@@ -1927,6 +2144,10 @@ const canCloseCreateIssue = () =>
 $("#create-issue-form").addEventListener("input", (event) => {
   event.currentTarget.dataset.dirty = "true";
 });
+// Reveal an invalid optional field before the browser tries to focus it.
+$("#create-issue-details").addEventListener("invalid", (event) => {
+  event.currentTarget.open = true;
+}, true);
 for (const id of ["close-create-issue", "cancel-create-issue"]) {
   $("#" + id).addEventListener("click", () => {
     if (canCloseCreateIssue()) createIssueDialog.close();
@@ -1934,6 +2155,20 @@ for (const id of ["close-create-issue", "cancel-create-issue"]) {
 }
 createIssueDialog.addEventListener("cancel", (event) => {
   if (!canCloseCreateIssue()) event.preventDefault();
+});
+createIssueDialog.addEventListener("close", () => {
+  if (createIssueDialog.open) return;
+  const opener = createIssueOpener;
+  createIssueOpener = null;
+  const focused = document.activeElement;
+  if (!opener || opener.project !== selectedProject || opener.auth !== authVersion ||
+      view !== "board" || (focused && focused !== document.body && !createIssueDialog.contains(focused))) return;
+
+  // Native focus restoration handles unchanged openers. A live update may
+  // replace the empty-board button or switch creation to the board toolbar.
+  const action = [document.getElementById(opener.id), $("#create-first-issue"), $("#create-issue")]
+    .find((button) => button?.getClientRects().length && !button.disabled);
+  (action || $("#search"))?.focus({ preventScroll: true });
 });
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
@@ -1948,7 +2183,7 @@ $("#project").addEventListener("change", () => {
   syncManagementAccess();
   $("#create-sprint-form").reset();
   setManagementStatus($("#create-sprint-form"), "");
-  $("#planning-status").textContent = "";
+  setNotice($("#planning-status"), "");
   clearFilters();
   activityExtra = [];
   activityCursor = null;
@@ -1991,6 +2226,17 @@ $("#detail-content").addEventListener("input", (event) => {
     form.dataset.dirty = "true";
   }
 });
+$("#detail-content").addEventListener("focusout", () => {
+  const issue = detailKey;
+  const version = detailVersion;
+  // A move to another control in the same editor is not leaving it.
+  queueMicrotask(() => {
+    if (!issue || issue !== detailKey || version !== detailVersion || !issueDialog.open) return;
+    if ($("#detail-stale").hidden || focusedDetailEditor() ||
+        $("#detail-content form[data-dirty], #detail-content form[data-saving]")) return;
+    void refreshDetail();
+  });
+});
 $("#reload-issue").addEventListener("click", () => {
   if ($("#detail-content form[data-saving]")) return;
   if ($("#detail-content form[data-dirty]") && !confirm("Discard unsaved edits and reload this issue?")) return;
@@ -2005,11 +2251,24 @@ issueDialog.addEventListener("click", (event) => {
   )
     issueDialog.close();
 });
-$("#issue-dialog").addEventListener("close", () => {
+issueDialog.addEventListener("close", () => {
+  if (issueDialog.open) return;
+  const opener = detailBoardOpener;
+  detailBoardOpener = null;
   detailKey = null;
   detail = null;
   detailVersion++;
   updateUrl();
+
+  // Native dialog focus restoration succeeds when the original node survives.
+  // A live board render can detach it; recover only if focus was otherwise lost.
+  const focused = document.activeElement;
+  if (!opener || opener.project !== selectedProject || opener.auth !== authVersion ||
+      view !== "board" || (focused && focused !== document.body && !issueDialog.contains(focused))) return;
+  const board = $("#content .board");
+  const card = [...(board?.querySelectorAll(".issue-card") ?? [])]
+    .find((candidate) => candidate.dataset.focus === opener.key && candidate.getClientRects().length);
+  (card || board || $("#search"))?.focus();
 });
 setInterval(() => {
   const every = streamLive ? 15000 : 3000;
