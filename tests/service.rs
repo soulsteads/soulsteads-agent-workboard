@@ -91,6 +91,35 @@ fn service_install_writes_a_new_user_unit_without_touching_the_database() {
 
 #[cfg(unix)]
 #[test]
+fn service_unit_is_not_writable_by_others_with_a_permissive_umask() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("board.sqlite3");
+    let out = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "umask 000; exec \"$@\"",
+            "workboard-service-test",
+            binary(),
+            "--db",
+        ])
+        .arg(&database)
+        .args(["service", "install", "--user"])
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let mode = std::fs::metadata(user_unit(&dir))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644, "service unit mode is {mode:o}");
+}
+
+#[cfg(unix)]
+#[test]
 fn service_install_refuses_an_existing_unit_symlink() {
     use std::os::unix::fs::symlink;
 

@@ -257,20 +257,23 @@ fn launchd_plist(arguments: &[&str], user: Option<&str>) -> Result<String, serde
 }
 
 fn write_new_unit(path: &Path, unit: &str) -> Result<(), serde_json::Value> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                invalid(format!(
-                    "refusing to overwrite existing unit {}",
-                    path.display()
-                ))
-            } else {
-                io_error(error)
-            }
-        })?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644);
+    }
+    let mut file = options.open(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            invalid(format!(
+                "refusing to overwrite existing unit {}",
+                path.display()
+            ))
+        } else {
+            io_error(error)
+        }
+    })?;
     file.write_all(unit.as_bytes()).map_err(io_error)?;
     file.sync_all().map_err(io_error)
 }
