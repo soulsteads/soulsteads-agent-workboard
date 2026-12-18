@@ -63,9 +63,9 @@ For a separate stopped-backup rehearsal, build the binary and run the local
 standard-library driver against a new, private evidence directory:
 
 ```sh
-cargo build --locked --release --bin workboard
+cargo build --locked --release --bin soulsteads-workboard
 scratch=$(mktemp -d)
-python3 scripts/validate_recovery.py target/release/workboard "$scratch/recovery"
+python3 scripts/validate_recovery.py target/release/soulsteads-workboard "$scratch/recovery"
 ```
 
 The driver creates a disposable SQLite board. Separate CLI processes race for a
