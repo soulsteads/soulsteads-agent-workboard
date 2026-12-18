@@ -6,6 +6,7 @@ The directory must be new; artifacts are intentionally retained for inspection.
 import concurrent.futures
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,8 +24,10 @@ def run(actor, command, *, retry=None, db=database, success=True):
     args = [str(binary), "--db", str(db), "--actor", actor, "run"]
     if retry:
         args += ["--idempotency-key", retry]
+    env = os.environ.copy()
+    env.pop("WORKBOARD_API_KEY", None)
     response = subprocess.run(args, input=json.dumps(command), text=True,
-                              capture_output=True, timeout=15)
+                              capture_output=True, timeout=15, env=env)
     value = json.loads(response.stdout)
     assert (response.returncode == 0) == success, value
     return value
@@ -57,9 +60,20 @@ assert stale["error"]["code"] == "conflict" and "lease token" in stale["error"][
 checks.append("expired lease reclaimed after process exit; old worker rejected even with fresh revision")
 released = run(new_owner, {"op": "issue_release", "key": "RC-1", "lease_token": fresh["lease"]["token"]})["result"]
 assert released["state"] == "ready" and released["lease"] is None
-claimed = run(owner, {"op": "issue_claim", "project": "RC"})["result"]["claimed"]
+claimed = run(owner, {"op": "issue_claim", "project": "RC", "key": "RC-1", "lease_seconds": 300})["result"]["claimed"]
+assert isinstance(claimed, dict), "handoff did not claim the issue"
+assert claimed["key"] == "RC-1" and claimed["assignee"] == owner
+assert claimed["state"] == "in_progress"
+assert claimed["lease"]["token"] not in ("", old["lease"]["token"], fresh["lease"]["token"])
+assert claimed["lease"]["expires_at"] > time.time()
+history = run("operator", {"op": "events", "key": "RC-1"})["result"]
+last = history[-1]
+assert last["action"] == "issue_claimed" and last["actor"] == owner
+assert last["data"]["key"] == claimed["key"] and last["data"]["revision"] == claimed["revision"]
+assert last["data"]["lease"]["expires_at"] == claimed["lease"]["expires_at"]
 checks.append("release and handoff preserve history and allocate a fresh claim")
-before = run("operator", {"op": "issue_get", "key": "RC-1"})["result"]
+before = run(owner, {"op": "issue_get", "key": "RC-1"})["result"]["issue"]
+assert before == claimed
 # Every command above has exited. No service has this database open.
 wal = database.with_name(database.name + "-wal")
 assert not wal.exists() or wal.stat().st_size == 0, "stopped database has an uncheckpointed WAL"
@@ -67,8 +81,8 @@ backup = root / "stopped-backup.sqlite"
 shutil.copy2(database, backup)
 restored = root / "restored.sqlite"
 shutil.copy2(backup, restored)
-assert run("operator", {"op": "issue_get", "key": "RC-1"}, db=restored)["result"] == before
-assert run("operator", {"op": "events", "key": "RC-1"}, db=restored)["result"] == run("operator", {"op": "events", "key": "RC-1"})["result"]
+assert run(owner, {"op": "issue_get", "key": "RC-1"}, db=restored)["result"]["issue"] == before
+assert run("operator", {"op": "events", "key": "RC-1"}, db=restored)["result"] == history
 checks.append("stopped backup restores identical issue, lease and event history through a new process")
 receipt = {"passed": True, "checks": checks, "stale_error": stale["error"],
            "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
