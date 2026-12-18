@@ -110,6 +110,11 @@ The installer starts your local Workboard and shows you a link and a sign-in
 key. Open the link, sign in, and choose **Create issue**. No model or
 database server needed.
 
+Prefer a prebuilt binary? The [v0.4.0 release](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.4.0)
+has a Linux x86-64 archive, an amd64 Debian package, and SHA-256 checksums.
+Check the [latest release](https://github.com/soulsteads/soulsteads-agent-workboard/releases/latest)
+for current downloads and verify the selected file against that release's checksums.
+
 [Other ways to install](docs/operations.md#quickstart-options) ·
 [Docker or Podman](docs/containers.md)
 
