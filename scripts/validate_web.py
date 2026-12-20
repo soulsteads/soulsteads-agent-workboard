@@ -1426,15 +1426,51 @@ def validate(binary, screenshots, chromium):
                 # System forced-colors must keep a visible focus indicator rather than
                 # preserving the authored light topbar outline.
                 page.emulate_media(forced_colors="active")
-                refresh.focus()
-                forced_focus = page.evaluate("""() => {
-                    const control = document.activeElement;
-                    const style = getComputedStyle(control);
-                    return { color: style.outlineColor, width: style.outlineWidth, background: getComputedStyle(control.closest('.topbar')).backgroundColor };
-                }""")
-                assert forced_focus["width"] == "3px", forced_focus
-                assert contrast_ratio(forced_focus["color"], forced_focus["background"]) >= 3, forced_focus
+                # Hold a real background refresh to test focus during a slow response.
+                pending = []
+                overview = "**/api/overview*"
+
+                def hold_overview(route):
+                    pending.append(route)
+
+                page.route(overview, hold_overview)
+                try:
+                    sign_out.focus()
+                    page.keyboard.press("Tab")
+                    expect(refresh).to_be_focused()
+                    with page.expect_request(lambda request: "/api/overview" in request.url):
+                        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    expect(refresh).to_have_attribute("aria-disabled", "true")
+                    expect(refresh).to_be_focused()
+                    page.keyboard.press("Shift+Tab")
+                    expect(sign_out).to_be_focused()
+                    page.keyboard.press("Tab")
+                    expect(refresh).to_be_focused()
+                    forced_focus = refresh.evaluate("""control => {
+                        const style = getComputedStyle(control);
+                        return { color: style.outlineColor, width: style.outlineWidth, background: getComputedStyle(control.closest('.topbar')).backgroundColor };
+                    }""")
+                    assert forced_focus["width"] == "3px", forced_focus
+                    assert contrast_ratio(forced_focus["color"], forced_focus["background"]) >= 3, forced_focus
+                    page.keyboard.press("Enter")
+                    expect(refresh).to_be_focused()
+                    assert len(pending) == 1, "Repeated activation started another overview request"
+                    pending.pop().fulfill(status=503, json={"error": {"message": "Fixture refresh interruption"}})
+                    expect(page.locator("#connection")).to_have_text("Disconnected")
+                    expect(page.locator("#error")).to_contain_text("Fixture refresh interruption")
+                finally:
+                    for route in pending:
+                        route.continue_()
+                    page.unroute(overview, hold_overview)
+                expect(refresh).not_to_have_attribute("aria-disabled", "true")
+                expect(refresh).to_be_focused()
                 page.emulate_media(forced_colors="none")
+                with page.expect_response(lambda response: "/api/overview" in response.url and response.ok):
+                    page.keyboard.press("Enter")
+                expect(page.locator("#connection")).to_have_text("Live")
+                expect(page.locator("#error")).not_to_be_visible()
+                expect(refresh).not_to_have_attribute("aria-disabled", "true")
+                expect(refresh).to_be_focused()
                 # Keyboard activation is the same functional path as pointer navigation,
                 # and has a visible outline against the dark sidebar.
                 board_nav = page.get_by_role("button", name="Issue board", exact=False)
