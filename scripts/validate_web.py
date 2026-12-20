@@ -1428,18 +1428,42 @@ def validate(binary, screenshots, chromium):
                 page.emulate_media(forced_colors="active")
                 # Hold a real background refresh to test focus during a slow response.
                 pending = []
-                overview = "**/api/overview*"
+                def is_overview(url):
+                    return url.split("?", 1)[0] == origin + "/api/overview"
 
                 def hold_overview(route):
-                    pending.append(route)
+                    if route.request.headers.get("x-workboard-focus-fixture") == "yes":
+                        pending.append(route)
+                    else:
+                        route.continue_()
 
-                page.route(overview, hold_overview)
+                sign_out.focus()
+                page.keyboard.press("Tab")
+                expect(refresh).to_be_focused()
+                page.route(is_overview, hold_overview)
+                page.evaluate("""() => {
+                    const originalFetch = window.fetch;
+                    window.focusFixture = { overviewRequests: 0, restore: () => { window.fetch = originalFetch; } };
+                    window.fetch = (resource, options) => {
+                        const url = new URL(resource, location.href);
+                        if (url.origin !== location.origin || url.pathname !== '/api/overview') {
+                            return originalFetch(resource, options);
+                        }
+                        window.focusFixture.overviewRequests++;
+                        // The fixture holds this request beyond normal network timing.
+                        const headers = new Headers(options?.headers);
+                        headers.set('x-workboard-focus-fixture', 'yes');
+                        return originalFetch(resource, { ...options, headers, signal: AbortSignal.timeout(120000) });
+                    };
+                }""")
                 try:
-                    sign_out.focus()
-                    page.keyboard.press("Tab")
-                    expect(refresh).to_be_focused()
-                    with page.expect_request(lambda request: "/api/overview" in request.url):
-                        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    page.wait_for_function("""() => {
+                        if (window.focusFixture.overviewRequests) return true;
+                        if (document.querySelector('#refresh').getAttribute('aria-disabled') !== 'true') {
+                            document.dispatchEvent(new Event('visibilitychange'));
+                        }
+                        return false;
+                    }""")
                     expect(refresh).to_have_attribute("aria-disabled", "true")
                     expect(refresh).to_be_focused()
                     page.keyboard.press("Shift+Tab")
@@ -1452,20 +1476,27 @@ def validate(binary, screenshots, chromium):
                     }""")
                     assert forced_focus["width"] == "3px", forced_focus
                     assert contrast_ratio(forced_focus["color"], forced_focus["background"]) >= 3, forced_focus
+                    expect(refresh).to_have_attribute("aria-disabled", "true")
+                    request_count = page.evaluate("window.focusFixture.overviewRequests")
+                    assert request_count == 1 and len(pending) == 1, (request_count, len(pending))
                     page.keyboard.press("Enter")
                     expect(refresh).to_be_focused()
-                    assert len(pending) == 1, "Repeated activation started another overview request"
+                    expect(refresh).to_have_attribute("aria-disabled", "true")
+                    assert page.evaluate("window.focusFixture.overviewRequests") == request_count, (
+                        "Activation while busy started another overview request"
+                    )
                     pending.pop().fulfill(status=503, json={"error": {"message": "Fixture refresh interruption"}})
                     expect(page.locator("#connection")).to_have_text("Disconnected")
                     expect(page.locator("#error")).to_contain_text("Fixture refresh interruption")
                 finally:
                     for route in pending:
                         route.continue_()
-                    page.unroute(overview, hold_overview)
+                    page.unroute(is_overview, hold_overview)
+                    page.evaluate("window.focusFixture.restore()")
                 expect(refresh).not_to_have_attribute("aria-disabled", "true")
                 expect(refresh).to_be_focused()
                 page.emulate_media(forced_colors="none")
-                with page.expect_response(lambda response: "/api/overview" in response.url and response.ok):
+                with page.expect_response(lambda response: is_overview(response.url) and response.ok):
                     page.keyboard.press("Enter")
                 expect(page.locator("#connection")).to_have_text("Live")
                 expect(page.locator("#error")).not_to_be_visible()
