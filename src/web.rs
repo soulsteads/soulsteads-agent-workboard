@@ -1,4 +1,7 @@
 //! Embedded observer dashboard and authenticated agent HTTP access.
+mod human;
+
+use crate::accounts::{Accounts, Identity, Role};
 use crate::{Agent, Command, Error, Event, Store, redact_leases, webhooks::Database};
 use axum::{
     Extension, Json, Router,
@@ -66,6 +69,7 @@ impl Default for Hub {
 enum Session {
     Agent(Agent, String),
     BoardViewer,
+    Human(Identity),
 }
 #[derive(Default, Deserialize)]
 struct StreamQuery {
@@ -84,11 +88,15 @@ pub fn router(store: Store) -> Router {
 /// Builds the application over a database and hub that other tasks, such as
 /// webhook delivery, also use.
 pub fn shared_router(db: Database, hub: Arc<Hub>) -> Router {
+    configured_router(db, hub, None)
+}
+fn configured_router(db: Database, hub: Arc<Hub>, human: Option<human::Human>) -> Router {
     router_with_access(
         db,
         hub,
         ActivityAdmin(std::env::var("WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256").ok()),
         BoardViewer(std::env::var("WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256").ok()),
+        human,
     )
 }
 
@@ -133,6 +141,7 @@ fn router_with_access(
     hub: Arc<Hub>,
     admin: ActivityAdmin,
     viewer: BoardViewer,
+    human: Option<human::Human>,
 ) -> Router {
     // Keep the configured viewer credential off agent-only command routes.
     let agent_api = Router::new()
@@ -149,6 +158,13 @@ fn router_with_access(
         .route("/issues/{key}", get(issue))
         .route("/issues/{key}/events", get(issue_activity))
         .route("/issues/{key}/comments", get(comments))
+        .route_layer(middleware::from_fn_with_state(
+            db.clone(),
+            authenticate_board,
+        ))
+        .layer(Extension(viewer.clone()));
+    // Human board viewers poll; the legacy stream only accepts its existing keys.
+    let stream_api = Router::new()
         .route("/events/stream", get(stream))
         .route_layer(middleware::from_fn_with_state(
             db.clone(),
@@ -163,14 +179,26 @@ fn router_with_access(
         .route("/issues/{key}/events", get(issue_activity))
         .route("/issues/{key}/comments", get(comments))
         .route_layer(middleware::from_fn_with_state(admin, authenticate_admin));
+    let has_human_accounts = human.is_some();
+    let human_api = if has_human_accounts {
+        human::routes()
+    } else {
+        Router::new()
+    };
     Router::new()
         .route(
             "/",
-            get(|| async {
-                asset(
-                    "text/html; charset=utf-8",
-                    include_str!("../web/index.html"),
-                )
+            get(move || async move {
+                let index = include_str!("../web/index.html");
+                if has_human_accounts {
+                    asset(
+                        "text/html; charset=utf-8",
+                        index.replacen("<body>", "<body data-human-auth>", 1),
+                    )
+                    .into_response()
+                } else {
+                    asset("text/html; charset=utf-8", index).into_response()
+                }
             }),
         )
         .route(
@@ -190,7 +218,8 @@ fn router_with_access(
             "/favicon.svg",
             get(|| async { asset("image/svg+xml", include_str!("../web/favicon.svg")) }),
         )
-        .nest("/api", dashboard_api.merge(agent_api))
+        .nest("/api", dashboard_api.merge(agent_api).merge(stream_api))
+        .merge(human_api)
         .nest("/api/admin", admin_api)
         .route(
             "/admin/activity",
@@ -218,9 +247,10 @@ fn router_with_access(
         })
         .with_state(db)
         .layer(Extension(hub))
+        .layer(Extension(human))
         .layer(middleware::from_fn(headers))
 }
-fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
+fn asset(content_type: &'static str, body: impl IntoResponse) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, content_type)], body)
 }
 async fn headers(request: axum::extract::Request, next: Next) -> Response {
@@ -245,7 +275,31 @@ async fn session(Extension(session): Extension<Session>) -> Json<Value> {
     Json(match session {
         Session::Agent(agent, _) => json!({"agent":agent}),
         Session::BoardViewer => json!({"role":"board_viewer"}),
+        Session::Human(identity) => json!({"human":identity}),
     })
+}
+
+async fn authenticate_board(
+    state: State<Database>,
+    viewer: Extension<BoardViewer>,
+    Extension(human): Extension<Option<human::Human>>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if let Some(human) = human
+        && !request.headers().contains_key(header::AUTHORIZATION)
+        && human::has_cookie(request.headers())
+    {
+        match human::authorize(human, &request, Role::BoardViewer).await {
+            Ok(identity) => {
+                request.extensions_mut().insert(Session::Human(identity));
+                next.run(request).await
+            }
+            Err(denied) => denied.into_response(),
+        }
+    } else {
+        authenticate_dashboard(state, viewer, request, next).await
+    }
 }
 
 async fn authenticate_dashboard(
@@ -441,6 +495,11 @@ async fn stream(
     headers: HeaderMap,
     Query(q): Query<StreamQuery>,
 ) -> Response {
+    let agent_token = match session {
+        Session::Agent(_, token) => Some(token),
+        Session::BoardViewer => None,
+        Session::Human(_) => return unauthorized(),
+    };
     let resume = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -467,10 +526,7 @@ async fn stream(
         db,
         hub,
         wake,
-        agent_token: match session {
-            Session::Agent(_, token) => Some(token),
-            Session::BoardViewer => None,
-        },
+        agent_token,
         project: q.project,
         cursor,
         pending: VecDeque::new(),
@@ -533,16 +589,47 @@ async fn stream(
 }
 
 pub async fn serve(store: Store, address: SocketAddr) -> std::io::Result<()> {
+    serve_with_accounts(store, address, None, None, false).await
+}
+
+pub async fn serve_with_accounts(
+    store: Store,
+    address: SocketAddr,
+    accounts: Option<Accounts>,
+    proxy_origin: Option<String>,
+    dev_allow_http_loopback: bool,
+) -> std::io::Result<()> {
+    if accounts.is_some() && !address.ip().is_loopback() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Human accounts require a loopback listener",
+        ));
+    }
     let listener = tokio::net::TcpListener::bind(address).await?;
+    let human = accounts
+        .map(|accounts| {
+            human::Human::new(
+                accounts,
+                listener.local_addr()?,
+                proxy_origin,
+                dev_allow_http_loopback,
+            )
+        })
+        .transpose()?;
     eprintln!(
-        "Agent Workboard · http://{} · API key required",
-        listener.local_addr()?
+        "Agent Workboard · http://{} · {}",
+        listener.local_addr()?,
+        if human.is_some() {
+            "sign-in or API key required"
+        } else {
+            "API key required"
+        },
     );
     let db = Arc::new(Mutex::new(store));
     let hub = Arc::new(Hub::new());
     let delivery = tokio::spawn(crate::webhooks::run(db.clone(), hub.subscribe()));
     let closing = hub.clone();
-    let result = axum::serve(listener, shared_router(db, hub))
+    let result = axum::serve(listener, configured_router(db, hub, human))
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             // Open event streams would otherwise keep the server from stopping.
@@ -578,6 +665,7 @@ mod admin_tests {
                 Arc::new(Hub::new()),
                 ActivityAdmin(hash(&activity)),
                 BoardViewer(viewer_hash),
+                None,
             )
         };
         let request = |method: &str, uri: &str, token: &str| {
@@ -688,12 +776,14 @@ mod admin_tests {
             Arc::new(Hub::new()),
             ActivityAdmin(Some(hash)),
             BoardViewer(None),
+            None,
         );
         let disabled = router_with_access(
             db,
             Arc::new(Hub::new()),
             ActivityAdmin(None),
             BoardViewer(None),
+            None,
         );
         async fn call(app: &Router, method: &str, uri: &str, token: &str) -> Response {
             app.clone()
