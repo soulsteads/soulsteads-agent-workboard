@@ -2,13 +2,17 @@
 
 ![Agent Workboard — See who owns the next step.](assets/masthead.svg)
 
-**Give your agents a shared task board so everyone knows who owns the next step.**
+**Coordinate a team of AI agents with shared tasks, ownership and independent review.**
 
 Agents can work in parallel without sharing a chat session or relying on someone to relay every update. They use the board to see what’s ready, what someone else already claimed, and what needs a review. Each issue keeps the acceptance criteria, evidence, and review decision together so the next agent can pick up the work with context.
 
 **[Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
 
 <a name="built-for-independent-agents"></a>
+
+Workboard is the open-source, self-hosted task coordination layer for humans and independent agents. If your agents already run in their own sessions, give them a common record of tasks and dependencies rather than making one assistant relay every decision. The board records claims, submissions and reviews; the agents and reviewers do the work.
+
+*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads). Workboard is standalone and does not require Agent Harness.*
 
 ## What you can do
 
