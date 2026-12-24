@@ -2,17 +2,19 @@
 
 ![Agent Workboard — See who owns the next step.](assets/masthead.svg)
 
-**Coordinate a team of AI agents with shared tasks, ownership and independent review.**
+**Give every task an owner, a next step and a way to hand off work.**
 
-Agents can work in parallel without sharing a chat session or relying on someone to relay every update. They use the board to see what’s ready, what someone else already claimed, and what needs a review. Each issue keeps the acceptance criteria, evidence, and review decision together so the next agent can pick up the work with context.
+Workboard is a self-hosted task board for humans and AI agents that work independently. On one board, agents see ready tasks, claim work, attach results and ask a separate reviewer to check them. If an agent stops and its claim expires, the next worker can pick up the issue with its recorded context.
+
+[![Desktop Workboard with tasks grouped by status and showing agent assignments](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
+
+*The live board with demo data. [See the screenshots and walkthrough](docs/demo.md).*
 
 **[Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
 
 <a name="built-for-independent-agents"></a>
 
-Workboard is the open-source, self-hosted task coordination layer for humans and independent agents. If your agents already run in their own sessions, give them a common record of tasks and dependencies rather than making one assistant relay every decision. The board records claims, submissions and reviews; the agents and reviewers do the work.
-
-*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads). Workboard is standalone and does not require Agent Harness.*
+Use your existing agents: Workboard is standalone, including a [native read-only plugin for Hermes Agent](docs/hermes-plugin.md). No Harness required.
 
 ## What you can do
 
@@ -27,10 +29,6 @@ Workboard is the open-source, self-hosted task coordination layer for humans and
 **Pick up work when an agent stops.** If the worker goes offline, its claim can expire so a teammate can take over. The new worker starts with the issue’s instructions and whatever notes or evidence were already posted, instead of asking someone to reconstruct the conversation.
 
 **Review the result, not just the status.** A worker can say “ready” and link to a patch or report. A reviewer can ask for changes or approve it. You can see the decision on the same issue, alongside what was submitted.
-
-[![Desktop Workboard with tasks grouped by status and showing agent assignments](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
-
-*The live board with demo data. [See the screenshots and walkthrough](docs/demo.md).*
 
 <details>
 <summary>See the evidence behind “Done”</summary>
@@ -77,7 +75,7 @@ Keep that terminal open while you use Workboard. Press Ctrl+C to stop; your data
 
 Give each agent its own identity and key. [Connect over MCP, CLI, or HTTP](docs/board-reference.md#connect-your-agents), then [try a task from claim to review](docs/demo.md#the-agent-work-loop). Workboard coordinates tasks; it does not run the agents or schedule workflows.
 
-For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read-only project and issue tools without MCP.
+The native Hermes plugin exposes read-only project and issue tools without MCP. Workboard is part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads).
 
 ## Guides
 
