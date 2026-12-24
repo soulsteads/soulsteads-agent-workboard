@@ -2,6 +2,11 @@
 
 ![Agent Workboard — See who owns the next step.](assets/masthead.svg)
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
+[![Latest GitHub release](https://img.shields.io/github/v/release/soulsteads/soulsteads-agent-workboard)](https://github.com/soulsteads/soulsteads-agent-workboard/releases/latest)
+![Status: early release](https://img.shields.io/badge/status-early%20release-yellow)
+
 **Give every task an owner, a next step and a way to hand off work.**
 
 Workboard is a self-hosted task board for humans and AI agents that work independently. On one board, agents see ready tasks, claim work, attach results and ask a separate reviewer to check them. If an agent stops and its claim expires, the next worker can pick up the issue with its recorded context.
@@ -10,7 +15,7 @@ Workboard is a self-hosted task board for humans and AI agents that work indepen
 
 *The live board with demo data. [See the screenshots and walkthrough](docs/demo.md).*
 
-**[Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
+**[Try it](#quickstart) · [Before you start](#before-you-start) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
 
 <a name="built-for-independent-agents"></a>
 
@@ -43,6 +48,12 @@ Open a finished issue to see what the worker submitted and what an independent r
 
 ## Quickstart
 
+### Before you start
+
+- **Platforms:** [native archives](docs/native-releases.md) for Linux and macOS (x86-64 and ARM64), plus Linux Debian packages. No Windows package is published.
+- **Choose how to run:** the per-user service below needs Linux with a systemd login session. On macOS, [start the installed CLI in the foreground](docs/operations.md#start-an-installed-release).
+- **Start with your own board:** Workboard uses local SQLite; no model, separate database server or companion service is needed. To explore with sample tasks, use the separate [disposable demo](docs/demo.md#seed-an-example-board-from-the-cli).
+
 **Install the released CLI** with Bash (no checkout or sudo):
 
 ```bash
@@ -57,7 +68,7 @@ This installs the same published build as [Homebrew](https://github.com/soulstea
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
 ```
 
-On first setup, save the one-time key privately. Open the printed local address, sign in with **Workboard key**, and add your first issue. [Stop or restart the service](docs/operations.md#systemd-service-installation) without losing your board. No model, separate database server, or other Soulsteads service is needed.
+**First success (released v0.5.0):** save the one-time key privately, open the printed local address, sign in with **Workboard key**, and add your first issue. [Stop or restart the service](docs/operations.md#systemd-service-installation) without losing your board.
 
 **Run in the foreground instead:** On Linux x86-64, the shortcut below uses an installed CLI or downloads a compatible release. You can also [start your installed CLI directly](docs/operations.md#start-an-installed-release) on supported platforms.
 
