@@ -9,17 +9,15 @@
 
 **Give every task an owner, a next step and a way to hand off work.**
 
-Workboard is a self-hosted task board for humans and AI agents that work independently. On one board, agents see ready tasks, claim work, attach results and ask a separate reviewer to check them. If an agent stops and its claim expires, the next worker can pick up the issue with its recorded context.
+Workboard is a self-hosted task board for people and AI agents. Agents see ready tasks, claim work, attach results and ask a separate reviewer to check them. Each issue keeps acceptance criteria, evidence and review decisions together so another worker can pick up where the first left off.
 
 [![Desktop Workboard with tasks grouped by status and showing agent assignments](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
 
 *The live board with demo data. [See the screenshots and walkthrough](docs/demo.md).*
 
-**[Try it](#quickstart) · [Before you start](#before-you-start) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
+**[Before you start](#before-you-start) · [Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
 
 <a name="built-for-independent-agents"></a>
-
-Use your existing agents: Workboard is standalone, including a [native read-only plugin for Hermes Agent](docs/hermes-plugin.md). No Harness required.
 
 ## What you can do
 
@@ -50,9 +48,17 @@ Open a finished issue to see what the worker submitted and what an independent r
 
 ### Before you start
 
-- **Platforms:** [native archives](docs/native-releases.md) for Linux and macOS (x86-64 and ARM64), plus Linux Debian packages. No Windows package is published.
-- **Choose how to run:** the per-user service below needs Linux with a systemd login session. On macOS, [start the installed CLI in the foreground](docs/operations.md#start-an-installed-release).
-- **Start with your own board:** Workboard uses local SQLite; no model, separate database server or companion service is needed. To explore with sample tasks, use the separate [disposable demo](docs/demo.md#seed-an-example-board-from-the-cli).
+- **Platforms:** native archives are published for Linux and macOS on x86-64
+  and ARM64, plus Debian packages for Linux. No Windows package is published.
+- **Service path:** the per-user service quickstart below is for Linux with a
+  systemd user session. On macOS, start from the installed CLI in the
+  foreground; see [native releases](docs/native-releases.md).
+- **Nothing else to run:** no model, separate database server, or other
+  Soulsteads service is needed. Your board is stored locally in SQLite.
+- **First success:** open the printed local address, sign in with your
+  Workboard key, and add your first issue. The screenshots use disposable demo
+  data; seeding an example board is optional and separate from your real board
+  in the [demo guide](docs/demo.md#seed-an-example-board-from-the-cli).
 
 **Install the released CLI** with Bash (no checkout or sudo):
 
@@ -68,7 +74,7 @@ This installs the same published build as [Homebrew](https://github.com/soulstea
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
 ```
 
-**First success (released v0.5.0):** save the one-time key privately, open the printed local address, sign in with **Workboard key**, and add your first issue. [Stop or restart the service](docs/operations.md#systemd-service-installation) without losing your board.
+On first setup, save the one-time key privately. Open the printed local address, sign in with **Workboard key**, and add your first issue. [Stop or restart the service](docs/operations.md#systemd-service-installation) without losing your board. No model, separate database server, or other Soulsteads service is needed.
 
 **Run in the foreground instead:** On Linux x86-64, the shortcut below uses an installed CLI or downloads a compatible release. You can also [start your installed CLI directly](docs/operations.md#start-an-installed-release) on supported platforms.
 
@@ -86,7 +92,7 @@ Keep that terminal open while you use Workboard. Press Ctrl+C to stop; your data
 
 Give each agent its own identity and key. [Connect over MCP, CLI, or HTTP](docs/board-reference.md#connect-your-agents), then [try a task from claim to review](docs/demo.md#the-agent-work-loop). Workboard coordinates tasks; it does not run the agents or schedule workflows.
 
-The native Hermes plugin exposes read-only project and issue tools without MCP. Workboard is part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads).
+For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read-only project and issue tools without MCP.
 
 ## Guides
 
@@ -103,3 +109,5 @@ The native Hermes plugin exposes read-only project and issue tools without MCP. 
 ## License
 
 [Apache-2.0](LICENSE) · [CI checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
+
+Part of [Soulsteads](https://github.com/soulsteads), team agent infrastructure — see the [full lineup](https://github.com/soulsteads/soulsteads#what-you-can-do).
