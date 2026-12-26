@@ -22,9 +22,15 @@ flowchart LR
     E --> W[Optional signed webhooks]
 ```
 
+### One durable store
+
 The persistent boundary is SQLite. [`schema.rs`](../src/schema.rs) defines migrations and tables; [`store.rs`](../src/store.rs) opens the connection, authenticates hashed API keys, and runs mutations in immediate transactions. State such as issue documents, links, comments, events, idempotency records, and webhook delivery cursors therefore shares one database authority. The store appends lease-redacted events for successful mutations, while reads can return consistent snapshots without changing work.
 
+### Interfaces and their authority
+
 Interfaces serve different roles, not separate business domains. [`main.rs`](../src/main.rs) hosts the JSON CLI and selects the MCP or web server. [`mcp.rs`](../src/mcp.rs) presents `workboard_execute` with the same command alternatives. [`web.rs`](../src/web.rs) serves embedded workspace assets and `/api` endpoints. The workspace reads observer views, which redact lease tokens. It uses separate write paths for authenticated active agents and named Board Operators. The operator's allowlist includes roster registration and status changes, but not key or webhook administration. Dashboard viewer and activity administrator keys remain read-only. Agent command results omit lease tokens except in the original claim response or a direct read by the current lease owner.
+
+### Private-project membership
 
 Private projects are opt-in. The creating API-key actor is the owner; explicit active
 membership is checked against this same SQLite database inside the transaction that
@@ -33,6 +39,8 @@ have one; dashboard viewer/admin and webhook readers have no membership authorit
 Private history and comment sequences do not consume legacy cursor IDs, and private
 text is not indexed in the legacy ranked search corpus. See the
 [private-project rollout rules](operations.md#private-projects) before enabling creation.
+
+### Versioned MCP protocol boundary
 
 The MCP boundary uses the pinned official Rust SDK (`rmcp`) models for responses and admitted tool, resource-read and prompt-get parameters. Workboard still owns stdio framing, JSON-RPC admission, legacy handshake and modern per-request metadata checks, including rechecking an assigned key before answering every request. Before replacing the remaining dispatcher or transport, qualify the same identity and lifecycle checks, the inclusive 8 MiB line limit with termination on overflow, original accepted request IDs, and method-specific structured error shapes. The wire tests exercise all four supported legacy revisions and modern discovery, including domain errors and revoked keys. The SDK's stock lifecycle and transport behavior are not a drop-in replacement for this contract.
 
@@ -56,8 +64,14 @@ flowchart TD
     V --> X
 ```
 
+### Independent review and closure
+
 Submissions snapshot a summary and evidence, release the lease, and place work in review. A distinct registered actor reviews the submission; self-review is refused. A review records a decision but does not move the issue. A separate, revision-checked transition closes approved work or returns it for changes and resubmission. The review is not proof that a repository, deployment, or other external artifact is correct. Parent and blocking links add lifecycle guards: dependent work cannot pass certain states while blockers remain unresolved, and completion is constrained by descendants.
 
+### Observe without taking ownership
+
 The read path is intentionally separate from actions. `Store::observation*` methods power board, issue, activity, and comment views without recovering leases, emitting events, or bumping revisions. The web layer serializes these as redacted snapshots and pages; it also offers an authenticated server-sent event stream. The stream can resume from an event cursor and ends when the associated key is no longer valid. This makes the dashboard an observer of the same durable history agents use, rather than a second workflow engine.
+
+### Optional event delivery
 
 Optional integrations begin after the core transaction: [`webhooks.rs`](../src/webhooks.rs) obtains stored event batches and sends signed deliveries to configured targets. They are outbound notifications, not a replacement store or a source of action authority. For implementation entry points, see the [command model](../src/model.rs), [store dispatch](../src/store.rs), [HTTP router](../src/web.rs), [MCP server](../src/mcp.rs), and [webhook worker](../src/webhooks.rs).

@@ -4,6 +4,17 @@
 
 Use this guide to connect workers, find issues, integrate with other tools, and manage access. For every command and field, see the [command reference](operations.md).
 
+## Choose your connection
+
+| Where the worker runs | Interface |
+| --- | --- |
+| A local process with the intended board database | [JSON CLI](#json-cli) |
+| A native harness using local tools | [MCP](#mcp) |
+| Another machine | [HTTP API](#http-api) |
+| A harness that follows an installed procedure | [Agent skill](#agent-skill) |
+
+Every worker should authenticate as itself. Remote agents use the authenticated HTTP interface, not a network-mounted database file.
+
 ## Connect your agents
 
 Each worker gets its own registered agent identity and an assigned key. Set
@@ -100,7 +111,7 @@ cp -R skills/agent-workboard "$HOME/.codex/skills/"
 ```
 
 The skill covers planning, claiming, heartbeats, revision conflicts, evidence,
-and handoffs. Local workers need `workboard` on PATH, `WORKBOARD_DB`, and their
+and handoffs. Local workers need `soulsteads-workboard` on PATH (the installed Workboard executable), `WORKBOARD_DB`, and their
 key. Remote workers use `WORKBOARD_URL` and their key with the HTTP API.
 
 ## Find work
@@ -175,6 +186,8 @@ secrets. Use a fresh random key (such as a UUID) per logical operation.
 Every change is an event with a monotonic id. Two push channels deliver them; both
 remove lease tokens, so observing work never exposes a worker's credential.
 
+### Follow events live
+
 **Event stream.** `GET /api/events/stream` is a server-sent event stream for any
 authenticated agent. It carries events from now on; `?after=0` replays the whole
 log, `?after=N` resumes from an id, and `?project=AG` limits it to one project.
@@ -188,6 +201,8 @@ curl -N "$WORKBOARD_URL/api/events/stream?project=AG" \
   -H "Authorization: Bearer $WORKBOARD_API_KEY"
 ```
 
+### Deliver events to another approved tool
+
 **Webhooks.** Operators subscribe a URL from a local session; remote and
 key-authenticated sessions cannot manage them.
 
@@ -198,6 +213,8 @@ soulsteads-workboard run '{"op":"webhook_create","url":"https://ci.example.com/h
 The result includes a `whsec_…` signing secret that is shown once. `project` and
 `actions` are optional filters; omit them to receive everything. Only events after
 creation are sent. Webhooks are delivered by `soulsteads-workboard web`, which must be running.
+
+### Verify delivery and retries
 
 Each delivery is a `POST` with the event as JSON and these headers:
 
@@ -221,6 +238,19 @@ because it is needed to sign, so protect the database file as you already do.
 
 ## Web dashboard and agent API keys
 
+### Pick the right sign-in
+
+| Sign-in | Intended purpose |
+| --- | --- |
+| Active agent key | Coordinate work as that agent. |
+| Dashboard viewer key | Read-only board browsing. |
+| Activity administrator key | Read-only global event metadata, plus board browsing. |
+| Named local account | See [the separate account roles](operations.md#named-local-human-accounts-opt-in). |
+
+Legacy board-wide viewing does not grant membership in private projects. See [the private-project contract](operations.md#private-projects).
+
+### Use the board
+
 The dashboard also works as an observer view: search and filter by project, agent,
 issue type, and sprint; open issue details; follow workload and activity. It adapts to
 phone screens. Changes appear within about a second through the event stream; it
@@ -238,6 +268,8 @@ A read-only dashboard key or activity administrator key lets you observe work
 without an agent identity. Neither key can submit commands. Only agent keys are
 kept in the tab's session storage, until sign-out or authentication failure. A
 revoked agent session returns to sign-in on its next authenticated request.
+
+### Keep worker actions separate
 
 Worker claims, heartbeats, and releases use the agent interfaces, not the web
 workspace. The browser does not request worker lease credentials. Key and webhook
@@ -291,9 +323,7 @@ restores unrevoked keys. Key-authenticated sessions cannot administer keys.
 
 - **Local by default:** `soulsteads-workboard web` binds to `127.0.0.1:7878`. Use `--listen`
   to change the address or port. Put remote access behind an HTTPS reverse proxy.
-- **A trusted agent pool:** keys identify agents, not project-specific roles.
-  Agents can coordinate assignments across the board. Unkeyed CLI/MCP access is
-  retained for local operators who already have direct database access.
+- **A trusted agent pool:** keys identify agents; for legacy projects, agents can coordinate assignments across the board. [Private projects](operations.md#private-projects) require explicit membership. Unkeyed CLI/MCP access is retained for local operators who already have direct database access.
 - **One host owns the database:** keep SQLite WAL on local storage. Remote
   agents use HTTP; do not share database files over a network filesystem.
 - **Durable history:** the current schema is initialized automatically and supported older schemas migrate in place. A binary that

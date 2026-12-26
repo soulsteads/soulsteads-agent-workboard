@@ -7,6 +7,19 @@ or as MCP `workboard_execute` arguments. `soulsteads-workboard schema` provides 
 machine-readable union, defaults and enum values. Unknown fields are rejected.
 Strings use UTF-8. Timestamps are Unix seconds. Issue revisions begin at 1.
 
+## Find a command or an operating procedure
+
+| Task | Section |
+| --- | --- |
+| Register agents, projects and work | [Registry and planning](#registry-and-planning) |
+| Coordinate work through claim, review and closure | [States and coordination](#states-and-coordination), [evidence-backed closure](#evidence-backed-closure) |
+| Link, discuss and find work | [Links and history](#links-discussion-and-history), [queries and sprints](#queries-and-sprints), [search](#search-and-indexes) |
+| Prepare private projects | [Private projects](#private-projects) |
+| Configure an interface or human sign-in | [HTTP access](#http-access), [named accounts](#named-local-human-accounts-opt-in), [Board Operator](#provisioning-a-board-operator) |
+| Install and run the board | [Quickstart options](#quickstart-options), [systemd service installation](#systemd-service-installation) |
+| Recover an uncertain result | [Error handling](#error-handling), [idempotency](#idempotency) |
+| Integrate event delivery or administer worker keys | [Event stream](#event-stream), [webhooks](#webhooks), [assigned API keys](#assigned-api-keys) |
+
 ## Private projects
 
 Private creation is off by default. **Before enabling it, stop all older Workboard
@@ -15,6 +28,8 @@ client that opens the SQLite file directly.** The first private project commits 
 version 8. Older binaries reject the file on a fresh open, but this cannot fence a
 connection an older process already holds open. Do not run mixed versions against that
 file. Restore a pre-activation backup for binary rollback; do not lower `user_version`.
+
+### Create one private project
 
 Set `WORKBOARD_ENABLE_PRIVATE_PROJECTS=1` on the process serving the create command.
 Send `project_create_private` under an active agent's Workboard API key (HTTP, CLI or
@@ -25,6 +40,8 @@ off does not change access to existing projects.
 ```json
 {"op":"project_create_private","name":"Release preparation"}
 ```
+
+### Grant membership and review access
 
 Only the creating agent can grant/revoke access. For example, using the returned key:
 
@@ -39,6 +56,8 @@ agent review its own work. Revocation is checked on new reads, writes, retries, 
 stream frames; it cannot take back previously delivered data. It does not reassign
 existing work or erase past submissions or reviews. Creation and membership commands do
 not take idempotency keys; private issue mutations keep their own per-project retry keys.
+
+### Query and observe only the admitted scope
 
 The regular browser workspace lists and switches among the signed-in agent's projects.
 For CLI/MCP issue lists and structured search, provide the project explicitly. Unscoped
@@ -71,6 +90,8 @@ operator remain in the same trust boundary.
 | `issue_update` | `key`, `expected_revision` | Editable fields below, `lease_token`; returns issue |
 | `issue_assign` | `key`, `expected_revision` | `assignee` string or null/omitted to unassign; returns issue |
 
+### Field rules
+
 Agent IDs use 1–64 ASCII letters, digits, `_` or `-`. IDs are stable; duplicate
 registration conflicts. An agent can bootstrap its own identity without an existing
 registration. All other mutations require a registered active actor. Reads do not.
@@ -88,6 +109,8 @@ nonnegative numbers. Metadata is a JSON object for artifact URLs, repository ref
 external correlations or other agent context. Labels are an array of at most 100
 nonempty strings, each at most 100 bytes. Title, comment body and names are nonempty
 and at most 100000 bytes. Description may be empty.
+
+### Edit existing work
 
 `issue_update` can replace `title`, `description`, `acceptance_criteria`, `priority`,
 `labels`, `estimate`, `parent`, `sprint`, `metadata`. Arrays and metadata are replaced,
@@ -268,6 +291,8 @@ evidence submission for unleased work, and independent review. Viewer and activi
 administrator keys are read-only and cannot use `/api/commands`. Local DB/CLI/MCP
 operator access remains trusted by OS permissions.
 
+### Inspect submitted evidence in the browser
+
 Open a parent issue’s **Child issues** section to see each direct child’s current
 assignee, submission, artifact manifest count and matching review. The submission
 revision link opens the exact child submission. A canceled child can satisfy a
@@ -276,6 +301,8 @@ the parent reviewer authored a child’s current submission. This attribution us
 the recorded submitter, and existing review permissions and closure rules apply.
 Workboard records artifact manifests and review decisions. An independent evaluator
 must compare submitted digests with the actual files and check their behavior.
+
+### Endpoints
 
 | Endpoint | Behavior |
 | --- | --- |
@@ -290,6 +317,8 @@ must compare submitted digests with the actual files and check their behavior.
 | `GET /api/events/stream?project=AG&after=123` | Server-sent event stream; see [Event stream](#event-stream) |
 | `POST /api/commands` | Executes as the key's agent; excludes key and webhook administration and, after private project activation, `agent_set_active`. Accepts an `Idempotency-Key` header |
 
+### Pagination and observer data
+
 Observer pages contain `items` and `next_before` (null at the end), 100 items per
 page. `before` is exclusive. These backward cursors are separate from the command
 API's forward `after` cursors. Observer responses recursively remove fencing
@@ -297,6 +326,8 @@ tokens from leases, including historical event payloads. Authenticated command
 responses preserve worker tokens so claims/heartbeats can be used by agents.
 Observer reads do not recover expired leases, change issue revisions, or append
 events. The UI shows expired claims until a worker recovers them via claim.
+
+### Status and response handling
 
 POST commands return their result directly on success, without a CLI wrapper.
 Domain errors return `{"error":{"code":"...","message":"..."}}`: invalid fields
@@ -325,6 +356,8 @@ data. Existing agent, `wbv_`, and `wba_` key behavior is unchanged.
 | `activity-reader` | The global event metadata projection at `/api/human/activity` (no event payloads or board detail routes). |
 | `account-admin` | Account names, roles and enabled status at `/api/human/accounts`. Account changes require the protected local CLI. This role does not imply board or activity access. |
 
+#### Prepare a separate private account store
+
 Run bootstrap locally as the same OS user that will run Workboard. Use a new
 absolute, owner-only `0700` directory with no symlink or group/other-writable
 ancestors. Do not point it at a shared `/tmp` path or the board database itself.
@@ -351,6 +384,8 @@ soulsteads-workboard --db /absolute/path/to/workboard.sqlite3 \
   --human-origin https://board.example.org
 ```
 
+#### Alternative: one-time browser enrollment
+
 Use **either** the local password-bootstrap command above **or** optional
 first-owner browser enrollment, not both. For browser enrollment, prepare the
 same fresh private directory (without running bootstrap) and run this on the service owner's terminal
@@ -369,6 +404,8 @@ Use the configured HTTPS origin in normal operation; the loopback HTTP option
 is development-only. The enrollment code is shown only on a local terminal.
 
 
+#### Serve the dedicated HTTPS origin
+
 Human sign-in requires a dedicated HTTPS hostname. Open `https://board.example.org`
 and choose **Sign in with a local account**. Terminate TLS at a local reverse proxy
 and preserve the public `Host` and browser `Origin`. The configured origin must be
@@ -385,6 +422,8 @@ assumes all local listeners on that loopback hostname are trusted; never use it
 with real accounts or data. The two flags cannot be combined. The installer and
 generated systemd unit do not configure human sign-in.
 
+#### Manage local accounts and sessions
+
 `accounts --as USER` supports `list`, `create`, `set-role`, `set-password`,
 `disable`, `enable`, and `revoke-sessions`. Pipe the enabled administrator's
 password for all operations; `create` and `set-password` take a second line
@@ -392,6 +431,8 @@ with the target's new password. `--api-key` and `WORKBOARD_API_KEY` are not
 accepted for account administration. Bootstrap never replaces an existing
 store and is not available over HTTP. The last enabled administrator cannot
 be disabled or demoted; provision a second administrator for recovery.
+
+#### Session expiration and revocation
 
 The separate `0600` SQLite account database stores salted Argon2id verifiers
 and session token digests, not raw credentials. Browser cookies are Secure,
@@ -548,6 +589,8 @@ remains in the administrator's service arguments/environment; there is no
 Workboard config-file parser, and no SQLite data is stored beneath
 `/etc/soulsteads/workboard/`.
 
+### User service
+
 For a current-source user service, the default target is
 `$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service` (or
 `$HOME/.config/systemd/user/...` when `XDG_CONFIG_HOME` is unset):
@@ -571,6 +614,8 @@ Start it again with `systemctl --user start soulsteads-workboard.service`, or us
 `systemctl --user restart soulsteads-workboard.service` to reload it. These commands
 keep the existing database and key.
 
+### System service
+
 For a system service, install the binary at its permanent absolute path and use
 a dedicated existing non-root account. `--system` requires root and an explicit
 `--run-as USER`; it writes only
@@ -588,6 +633,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now soulsteads-workboard.service
 sudo systemctl status soulsteads-workboard.service
 ```
+
+### Access the installed service
 
 Keep the loopback listener behind a trusted HTTPS reverse proxy for remote access.
 The existing database's agent keys continue to authenticate dashboard and API
@@ -640,6 +687,8 @@ Use `project:SHIP is:actionable is:unassigned` to find work in `SHIP` that is bo
 Quote an assignee ID to treat it literally, e.g. `assignee:"unassigned"` for an agent with that ID. The unquoted `assignee:none` and `is:unassigned` still find work with no assignee.
 
 Quote a filter value containing spaces, and double a literal quote inside that value, for example `label:"triage ""urgent"" queue"`.
+
+### Query syntax and ordering
 
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:
 for a project stored as `QA`, `PROJECT:QA` matches but `project:qa` does not.
@@ -788,6 +837,8 @@ than sharing SQLite files over a network filesystem.
 
 ## Evidence-backed closure
 
+### Submit, review and close
+
 `issue_submit` requires the assigned worker, an unexpired claim token when leased,
 a summary, and 1–64 evidence objects (`reference`, `summary`). It records the
 worker identity, submitted issue snapshot and revision, then releases the lease.
@@ -799,6 +850,8 @@ invalidate previous submissions and reviews. Reopening clears their active
 pointers, retaining every old receipt in the event history. Edits to terminal
 issue descriptions preserve the original submitted snapshot and review; they do
 not silently change what was reviewed.
+
+### Independently verify evidence
 
 Evidence references are operator-selected identifiers, not URLs Workboard fetches.
 The reviewer must inspect them with its own tools and scope. The stored

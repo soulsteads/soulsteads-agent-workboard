@@ -4,6 +4,8 @@
 
 Try the full workflow in a disposable workspace: plan a sprint, give an agent a task to claim, and follow its handoff in the browser.
 
+**Try it:** prepare a throwaway board, create a ready story, connect a worker and inspect its claim or review. Keep the database and authentication key separate from your real work.
+
 ## A closer look
 
 ### Plan projects and sprints
@@ -69,6 +71,8 @@ soulsteads-workboard run '{"op":"issue_create","project":"AG","kind":"story","ti
 soulsteads-workboard run '{"op":"issue_transition","key":"AG-2","expected_revision":1,"state":"ready"}'
 ```
 
+**Expected result:** one project with a ready story linked to its epic.
+
 Identities and project keys are stable: duplicate registrations and creations
 return a conflict. For an existing board, start with `agent_list`, `project_list`,
 and `board` instead.
@@ -79,6 +83,8 @@ and `board` instead.
 soulsteads-workboard run '{"op":"api_key_create","agent":"forge","label":"Forge workstation"}'
 soulsteads-workboard web
 ```
+
+**Expected result:** the web sign-in opens your disposable board.
 
 Save the returned `api_key` privately; the secret is shown only once. Open
 **http://127.0.0.1:7878** and enter that key. The ready story will appear on the
