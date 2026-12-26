@@ -99,3 +99,73 @@ fn concurrent_setup_issues_exactly_one_key() {
         1
     );
 }
+
+#[test]
+fn implicit_user_setup_uses_only_private_soulsteads_paths_and_explicit_override_still_works() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"));
+        command
+            .env("HOME", home.path())
+            .env_remove("WORKBOARD_DB")
+            .env_remove("WORKBOARD_API_KEY")
+            .current_dir(home.path());
+        command
+    };
+    let output = parse(command().arg("schema").output().unwrap());
+    assert!(output.is_object());
+    assert!(!home.path().join(".soulsteads").exists());
+    let target = home.path().join(".soulsteads/workboard/workboard.sqlite3");
+    let first = parse(command().arg("setup").output().unwrap());
+    assert_eq!(first["created"], true);
+    assert_eq!(first["database"].as_str(), target.to_str());
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(target.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(!home.path().join("workboard.sqlite3").exists());
+    let before = std::fs::read(&target).unwrap();
+    let again = parse(command().arg("setup").output().unwrap());
+    assert_eq!(again["created"], false);
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    let another = home.path().join("explicit.sqlite3");
+    let explicit = parse(
+        command()
+            .env("WORKBOARD_DB", &another)
+            .arg("setup")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(explicit["database"].as_str(), another.to_str());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+}
+
+#[test]
+fn implicit_default_rejects_linked_suite_directory_without_creating_board() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), home.path().join(".soulsteads")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"))
+        .env("HOME", home.path())
+        .env_remove("WORKBOARD_DB")
+        .env_remove("WORKBOARD_API_KEY")
+        .arg("setup")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}

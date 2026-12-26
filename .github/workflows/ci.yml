@@ -118,9 +118,9 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/published-install.XXXXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
           export HOME="$scratch"
-          export SOULSTEADS_BIN_DIR="$HOME/.local/bin"
+          unset SOULSTEADS_BIN_DIR
           unset WORKBOARD_API_KEY WORKBOARD_ACTOR
           cat scripts/install-release.sh | bash
-          binary="$SOULSTEADS_BIN_DIR/soulsteads-workboard"
+          binary="$HOME/.soulsteads/bin/soulsteads-workboard"
           "$binary" --version | grep -F '0.5.0'
           python3 -B tests/release_install_smoke.py "$binary"

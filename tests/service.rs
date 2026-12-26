@@ -12,6 +12,8 @@ fn output(dir: &TempDir, args: &[&str]) -> std::process::Output {
     Command::new(binary())
         .args(args)
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("HOME", dir.path())
+        .env_remove("WORKBOARD_DB")
         .output()
         .unwrap()
 }
@@ -148,4 +150,60 @@ fn version_uses_the_shipped_executable_name() {
             .unwrap()
             .starts_with("soulsteads-workboard ")
     );
+}
+
+#[test]
+fn service_preview_defaults_to_private_user_data_without_writing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = output(&dir, &["service", "install", "--user", "--dry-run"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let preview = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        preview.contains(
+            dir.path()
+                .join(".soulsteads/workboard/workboard.sqlite3")
+                .to_str()
+                .unwrap()
+        )
+    );
+    assert!(!dir.path().join(".soulsteads").exists());
+    assert!(!dir.path().join("config").exists());
+}
+
+#[test]
+fn system_preview_defaults_to_system_data_not_etc_or_home() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let account = unsafe { libc::getpwuid(libc::geteuid()) };
+    assert!(!account.is_null());
+    let user = unsafe { std::ffi::CStr::from_ptr((*account).pw_name) }
+        .to_str()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = output(
+        &dir,
+        &[
+            "service",
+            "install",
+            "--system",
+            "--run-as",
+            user,
+            "--dry-run",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let preview = String::from_utf8(out.stdout).unwrap();
+    assert!(preview.contains("/var/lib/soulsteads/workboard/workboard.sqlite3"));
+    assert!(preview.contains(&format!("User={user}")));
+    assert!(!dir.path().join(".soulsteads").exists());
+    assert!(!dir.path().join("config").exists());
 }

@@ -41,7 +41,18 @@ STUB
 chmod 700 "$tmp/bin/systemctl"
 export PATH="$tmp/bin:$PATH"
 export HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" WORKBOARD_BIN="$binary"
-unset WORKBOARD_API_KEY
+unset WORKBOARD_API_KEY WORKBOARD_DB
+
+# Planning remains write-free, and the shell's implicit database matches the
+# newly installed CLI. Explicit environment/argument selections still win.
+plan=$(bash "$installer")
+grep -Fxq "Database: $HOME/.soulsteads/workboard/workboard.sqlite3" <<<"$plan"
+[[ ! -e $HOME/.soulsteads ]]
+plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer")
+grep -Fxq "Database: $tmp/from-env.sqlite3" <<<"$plan"
+plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer" --db "$tmp/from-flag.sqlite3")
+grep -Fxq "Database: $tmp/from-flag.sqlite3" <<<"$plan"
+[[ ! -e $HOME/.soulsteads && ! -e $tmp/from-env.sqlite3 && ! -e $tmp/from-flag.sqlite3 ]]
 
 for db in board other; do
     "$binary" --db "$tmp/$db.sqlite3" setup >/dev/null

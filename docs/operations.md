@@ -334,7 +334,8 @@ with digits, `_` and `-` (1–64 bytes, starting with a letter or digit).
 Passwords are 12–256 UTF-8 bytes without control characters.
 
 ```sh
-auth_dir="$HOME/.workboard-human"
+auth_dir="$HOME/.soulsteads/workboard/human-auth"
+(umask 077; mkdir -p "$HOME/.soulsteads/workboard")
 mkdir -m 700 "$auth_dir"
 systemd-ask-password 'First Workboard administrator password:' |
   soulsteads-workboard --human-auth-dir "$auth_dir" accounts bootstrap operator
@@ -479,8 +480,15 @@ or without an option to see the plan without changing anything. To review
 before running, download `install.sh` from a specific commit you trust, read
 it locally, then run it with your chosen option.
 
-The default database is under
-`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`. Use `--db` with
+The new default user database is
+`~/.soulsteads/workboard/workboard.sqlite3`. The standalone CLI installer
+places user executables in `~/.soulsteads/bin/` (or the explicit
+`SOULSTEADS_BIN_DIR` override). The published binary may have older CLI
+defaults, so the quickstart passes the new database path explicitly.
+Workboard has no standalone configuration file: CLI flags and environment
+variables configure it; accounts and settings are durable SQLite state.
+The new defaults never migrate or search for an earlier board.
+Use `WORKBOARD_DB` or `--db` with
 an absolute path in a private directory to choose a different database, or
 set `WORKBOARD_BIN` to the absolute path of a compatible local executable.
 New workspace keys are shown once in your terminal, not in redirected
@@ -499,7 +507,7 @@ After installing Workboard with Bash or Homebrew, choose where to keep your
 real board. This uses the same default data directory as the Linux quickstart.
 
 ```bash
-board_dir="${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard"
+board_dir="$HOME/.soulsteads/workboard"
 (umask 077; mkdir -p -- "$board_dir") &&
   soulsteads-workboard --db "$board_dir/workboard.sqlite3" setup
 ```
@@ -509,7 +517,7 @@ For an existing board or in later sessions, skip setup and start the same
 database:
 
 ```bash
-soulsteads-workboard --db "${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/workboard.sqlite3" web --listen 127.0.0.1:7878
+soulsteads-workboard --db "$HOME/.soulsteads/workboard/workboard.sqlite3" web --listen 127.0.0.1:7878
 ```
 
 Open <http://127.0.0.1:7878> and sign in with your Workboard key. Create
@@ -527,18 +535,23 @@ overwrite an existing unit, including a link. Move or replace the executable onl
 after installing a replacement unit deliberately.
 
 Use `--dry-run` to print the exact unit without creating the unit directory or
-writing any file. Service installation requires an absolute database path so a
+writing any file. Service installation resolves the default user path, or
+`/var/lib/soulsteads/workboard/workboard.sqlite3` for `--system` without
+an explicit database. Explicit database paths must be absolute so a
 restart cannot select a board from an arbitrary working directory. Create and
 secure the database parent directory before the first server start; SQLite will
-create the database and WAL sidecars when `web` runs.
+create the database and WAL sidecars when `web` runs. System configuration
+remains in the administrator's service arguments/environment; there is no
+Workboard config-file parser, and no SQLite data is stored beneath
+`/etc/soulsteads/workboard/`.
 
 For a user service, the default target is
 `$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service` (or
 `$HOME/.config/systemd/user/...` when `XDG_CONFIG_HOME` is unset):
 
 ```sh
-install -d -m 0700 "$HOME/.local/share/soulsteads-workboard"
-soulsteads-workboard --db "$HOME/.local/share/soulsteads-workboard/workboard.sqlite3" \
+(umask 077; mkdir -p "$HOME/.soulsteads/workboard")
+soulsteads-workboard --db "$HOME/.soulsteads/workboard/workboard.sqlite3" \
   service install --user
 # Manual lifecycle actions; the installer did not run these:
 systemctl --user daemon-reload
@@ -558,10 +571,10 @@ a dedicated existing non-root account. `--system` requires root and an explicit
 account or its database directory:
 
 ```sh
-sudo install -d -m 0700 -o soulsteads-workboard -g soulsteads-workboard /var/lib/soulsteads-workboard
+sudo install -d -m 0700 -o soulsteads-workboard -g soulsteads-workboard /var/lib/soulsteads/workboard
 sudo install -m 0755 target/release/soulsteads-workboard /usr/local/bin/soulsteads-workboard
 sudo /usr/local/bin/soulsteads-workboard \
-  --db /var/lib/soulsteads-workboard/workboard.sqlite3 \
+  --db /var/lib/soulsteads/workboard/workboard.sqlite3 \
   service install --system --run-as soulsteads-workboard
 # Manual lifecycle actions; the installer did not run these:
 sudo systemctl daemon-reload
