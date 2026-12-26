@@ -157,6 +157,54 @@ browser, accessibility or UI-layout test. Real product integration must
 qualify those controls, and bind actual human accounts and agent keys before
 exposing any team-mode route.
 
+## Map actual Workboard commands without pretending to expose its full API
+
+The non-default `workspace_preview::compat` module accepts selected existing
+Workboard `Command` variants and returns explicitly named **projections**, not
+the full production `Issue`, `Submission`, `Review` or `Event` wire objects.
+It accepts an already verified workspace scope and retains private claim
+objects in-process. There is no product route, CLI command, login binding,
+schema change or migration.
+
+| Actual command | Supported projection and intentional limits |
+| --- | --- |
+| `IssueGet` | Exact scoped key, project, title, state, revision, opaque pilot ID and submission/review markers. Missing and foreign keys are unavailable; ambiguous keys inside one workspace are refused rather than guessed. No invented links, blockers or child lists. |
+| `IssueList` | Default small list and exact project/state filters. All rows and total come from the verified workspace. Legacy priority ordering, text/search, advanced filters, pagination and other states are not mapped. Refuse over 100 matching items rather than claim full-list parity. |
+| `IssueClaim` | Explicit project and key only, 1–3600 second pilot lease (900 default). Exact observed issue revision is checked inside the domain write. No automatic selection or legacy lease token; the trusted adapter retains its private claim. |
+| `IssueSubmit` | Actual `Evidence` values convert to bounded pilot evidence. Exact expected issue revision and the adapter-held claim are mandatory; a supplied legacy lease token or artifact is refused rather than silently dropped. Stored submission readback returns ID, actor, revision, summary and evidence, not timestamps or a fabricated issue snapshot. |
+| `IssueReview` | Exact submission ID and expected revision, positive independent approval only. Real Workboard records approval while the issue remains InReview; the projection preserves that state and records `review_approved`. It does not mark Done or verify an external outcome. The stored review projection omits an unrecorded timestamp. |
+| `Events` | One exact scoped issue's ordered history, with actual action labels for the supported transitions. Pilot issue revisions are not legacy event IDs. Global history, cursor/paging and over 100 records are refused. |
+
+Unsupported commands do not fall back to the ordinary board. In particular
+`IssueCreate` is not mapped because real Workboard allocates keys and begins
+in Backlog, whereas the earlier pilot explicitly creates a ready item;
+project membership, assignees, dependencies, artifact identity, legacy lease
+tokens, heartbeat/release, rejection/reopen, Done, search and full event
+cursors remain explicit integration work. The pilot does not store kind,
+priority, description, acceptance criteria, timestamps or full issue
+snapshots, and it never inserts placeholder values to mimic these fields.
+The projected actor is the opaque enrolled principal ID, not the ordinary
+agent name. All lookups start with the scoped repository; the domain checks
+membership and exact issue/lease revisions again in the mutation or detail
+read. Successful mutation responses are constructed from the committed
+decision, without a misleading post-commit read that might fail after
+revocation.
+
+The compatibility tests run a separate actual legacy Workboard `Store` in
+a disposable file using real registered fixture agents and the same command
+variants, then exercise the pilot. They compare overlapping key/project/title,
+real State, relative revision increments, submission summary/evidence,
+approved review note/outcome flag and action names. Absolute revision
+numbers, generated identifiers, actor mapping, time and full response shapes
+are intentionally not equated. Additional tests verify cross-workspace and
+ambiguous keys, stale member generations, stale claim/review revisions,
+unsupported fields, and exact readback after reopening the pilot. The
+existing feature test lane includes these tests.
+
+```sh
+cargo test --locked --features workspace-preview --lib workspace_preview::compat::tests
+```
+
 ## Work still required before a user-facing mode
 
 - Replace pilot credential admission with actual server-side bindings of
