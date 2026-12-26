@@ -537,27 +537,34 @@ after installing a replacement unit deliberately.
 Use `--dry-run` to print the exact unit without creating the unit directory or
 writing any file. Service installation resolves the default user path, or
 `/var/lib/soulsteads/workboard/workboard.sqlite3` for `--system` without
-an explicit database. Explicit database paths must be absolute so a
-restart cannot select a board from an arbitrary working directory. Create and
-secure the database parent directory before the first server start; SQLite will
-create the database and WAL sidecars when `web` runs. System configuration
+an explicit database. A source-built unit using the default user path pins that
+absolute path and retains private-directory and database checks on every
+launch. Its installation validates existing directories without provisioning
+missing ones. Preview remains write-free. Explicit database paths must be
+absolute so a restart cannot select a board from an arbitrary working
+directory; their parent must already be created and secured. SQLite creates
+the database and WAL sidecars when `web` runs. System configuration
 remains in the administrator's service arguments/environment; there is no
 Workboard config-file parser, and no SQLite data is stored beneath
 `/etc/soulsteads/workboard/`.
 
-For a user service, the default target is
+For a current-source user service, the default target is
 `$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service` (or
 `$HOME/.config/systemd/user/...` when `XDG_CONFIG_HOME` is unset):
 
 ```sh
-(umask 077; mkdir -p "$HOME/.soulsteads/workboard")
-soulsteads-workboard --db "$HOME/.soulsteads/workboard/workboard.sqlite3" \
-  service install --user
+soulsteads-workboard service install --user
 # Manual lifecycle actions; the installer did not run these:
 systemctl --user daemon-reload
 systemctl --user enable --now soulsteads-workboard.service
 systemctl --user status soulsteads-workboard.service
 ```
+
+For the pinned older release, create the private parent manually and provide
+`--db "$HOME/.soulsteads/workboard/workboard.sqlite3"` explicitly. That
+release has no default-path launch guard. The Bash bootstrap checks the
+implicit database before use, but only a current-source executable can
+retain that policy on later independent service restarts.
 
 Pause a running user service with `systemctl --user stop soulsteads-workboard.service`.
 Start it again with `systemctl --user start soulsteads-workboard.service`, or use

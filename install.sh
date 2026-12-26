@@ -26,6 +26,8 @@ binary=${WORKBOARD_BIN:-soulsteads-workboard}
 [[ ${HOME:-} == /* ]] || { printf '%s\n' 'HOME must be an absolute path.' >&2; exit 2; }
 default_db=$HOME/.soulsteads/workboard/workboard.sqlite3
 database=${WORKBOARD_DB:-$default_db}
+implicit_default=true
+[[ -z ${WORKBOARD_DB:-} ]] || implicit_default=false
 mode=plan
 while (( $# )); do
     case $1 in
@@ -34,7 +36,7 @@ while (( $# )); do
             mode=$1; shift ;;
         --db)
             [[ $# -ge 2 && -n $2 ]] || { printf '%s\n' '--db requires a path.' >&2; exit 2; }
-            database=$2; shift 2 ;;
+            database=$2; implicit_default=false; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -140,6 +142,11 @@ resolve_binary() {
     if resolved=$(command -v "$binary" 2>/dev/null) && "$resolved" setup --help >/dev/null 2>&1; then
         binary=$resolved
         legacy=false
+        # New source binaries retain the private default policy both now and
+        # on later unit starts. Older pinned releases need an explicit path.
+        if $implicit_default && [[ $("$binary" --help) == *--private-default-db* ]]; then
+            db_args+=(--private-default-db)
+        fi
         return
     fi
     if [[ -n ${WORKBOARD_BIN+x} ]]; then
@@ -179,6 +186,15 @@ check_private_dir() {
         { printf '%s\n' 'Workboard needs private default directories (mode 0700).' >&2; return 1; }
 }
 
+check_default_database() {
+    local mode
+    [[ -f $database && ! -L $database && -O $database ]] ||
+        { printf '%s\n' 'Default Workboard database must be a private regular file owned by the user.' >&2; return 1; }
+    if mode=$(stat -c '%a' -- "$database" 2>/dev/null); then :; else mode=$(stat -f '%Lp' "$database") || return 1; fi
+    [[ $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 0077) == 0 )) ||
+        { printf '%s\n' 'Default Workboard database must be a private regular file owned by the user.' >&2; return 1; }
+}
+
 check_default_home() {
     local mode
     [[ $EUID != 0 && -d $HOME && ! -L $HOME && -O $HOME ]] ||
@@ -202,12 +218,13 @@ if [[ -L $database || ( -e $database && ! -f $database ) ]]; then
     exit 1
 fi
 
+db_args=(--db "$database")
 check_service_unit() {
     local expected
     unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/soulsteads-workboard.service
     [[ $unit == /* ]] || { printf '%s\n' 'Use an absolute XDG_CONFIG_HOME.' >&2; return 1; }
     if [[ -e $unit || -L $unit ]]; then
-        expected=$("$binary" --db "$database" --actor local-owner service install --user --dry-run) || return
+        expected=$("$binary" "${db_args[@]}" --actor local-owner service install --user --dry-run) || return
         if [[ ! -f $unit || -L $unit || $(cat -- "$unit") != "$expected" ]]; then
             printf '%s\n' 'Existing Workboard service differs from the requested configuration; refusing to replace it.' >&2
             return 1
@@ -233,7 +250,7 @@ if [[ ! -f $database ]]; then
         exit 1
     fi
     umask 077
-    if [[ $database == "$default_db" ]]; then
+    if $implicit_default; then
         check_default_home
         prepare_private_dir "$HOME/.soulsteads"
         prepare_private_dir "${database%/*}"
@@ -244,7 +261,7 @@ if [[ ! -f $database ]]; then
         setup_dir=$(mktemp -d "${database%/*}/.workboard-setup.XXXXXXXX")
         setup=(legacy_setup)
     else
-        setup=("$binary" --db "$database" setup)
+        setup=("$binary" "${db_args[@]}" setup)
     fi
     if ! setup_output=$("${setup[@]}"); then
         printf '%s\n' "Setup failed. Check that you own the database's parent directory and it exists." >&2
@@ -256,13 +273,21 @@ if [[ ! -f $database ]]; then
     unset setup_output
     exec 3>&-
 else
-    if [[ $database == "$default_db" ]]; then
+    if $implicit_default; then
         check_default_home
         check_private_dir "$HOME/.soulsteads"
         check_private_dir "${database%/*}"
+        check_default_database
     fi
     resolve_binary
     if [[ $mode == --install-service ]]; then check_service_unit; fi
+fi
+
+if $implicit_default; then
+    check_default_home
+    check_private_dir "$HOME/.soulsteads"
+    check_private_dir "${database%/*}"
+    check_default_database
 fi
 
 # Type=simple can be active before bind(). Read the listening socket inode
@@ -293,7 +318,7 @@ if [[ $mode == --install-service ]]; then
     printf -v listen_address '%s:%04X' "${listen_address^^}" 7878
     umask 077
     if $create_unit; then
-        "$binary" --db "$database" --actor local-owner service install --user >/dev/null
+        "$binary" "${db_args[@]}" --actor local-owner service install --user >/dev/null
     fi
     systemctl --user daemon-reload
     service_start_failed() {
@@ -323,6 +348,6 @@ if [[ $mode == --install-service ]]; then
     service_start_failed
 fi
 printf '%s\n' 'Open http://127.0.0.1:7878 and enter your Workboard key. Stop with Ctrl-C.' >&2
-exec "$binary" --db "$database" web --listen 127.0.0.1:7878
+exec "$binary" "${db_args[@]}" web --listen 127.0.0.1:7878
 )
 workboard_bootstrap "$@"
