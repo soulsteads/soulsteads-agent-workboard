@@ -1,0 +1,46 @@
+name: Internal PostgreSQL repository preview
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/workspace_preview.rs
+      - src/workspace_preview/**
+      - scripts/qualify_workspace_postgres*.py
+      - .github/workflows/workspace-postgres-preview.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  disposable-rust-methods:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --features postgres-preview --lib --tests -- -D warnings
+      - run: cargo test --locked --no-default-features --lib
+      - run: cargo test --locked --features postgres-preview --lib
+      - name: Run actual PostgreSQL and SQLite repository methods
+        run: |
+          cargo test --locked --features postgres-preview --lib --no-run --message-format=json > "$RUNNER_TEMP/workboard-test-artifacts.jsonl"
+          binary=$(python3 - "$RUNNER_TEMP/workboard-test-artifacts.jsonl" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as stream:
+              artifacts = [json.loads(line) for line in stream]
+          paths = [a['executable'] for a in artifacts if a.get('reason') == 'compiler-artifact'
+                   and a.get('executable') and a['target']['name'] == 'agent_workboard' and a['profile']['test']]
+          assert len(paths) == 1, 'expected one exact library test executable'
+          print(paths[0])
+          PY
+          )
+          python3 -B scripts/qualify_workspace_postgres_rust.py \
+            --bin-dir "$(pg_config --bindir)" \
+            --share-dir "$(pg_config --sharedir)" \
+            --rust-test-binary "$binary" \
+            --confirm-disposable-fixture

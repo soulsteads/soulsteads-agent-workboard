@@ -928,3 +928,6 @@ mod tests {
         assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
     }
 }
+
+#[cfg(feature = "postgres-preview")]
+pub mod postgres_preview;
