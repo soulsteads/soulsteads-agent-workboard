@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable Workboard v3-shaped SQLite/PostgreSQL contract, not a backend."""
+"""Disposable generic lifecycle reference on v4 SQLite/PG schemas, not a backend."""
 from __future__ import annotations
 
 import argparse
@@ -32,7 +32,7 @@ RESTORED = "workboard_restored"
 SCHEMA = "workboard_fixture"
 TOOLS = ("initdb", "pg_ctl", "postgres", "psql", "pg_dump", "pg_restore")
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ("principals", "workspaces", "memberships", "items", "work_items",
+TABLES = ("principals", "workspaces", "memberships", "items", "project_catalog", "work_items",
           "work_claims", "work_submissions", "work_approvals", "work_history")
 NULL = "__fixture_sql_null__"
 
@@ -76,9 +76,10 @@ def normalized(value):
 
 
 def schemas():
-    # Execute the actual current v3 schema text on the SQLite reference.
+    # Execute the actual current v4 schema text on the SQLite reference.
     # PostgreSQL uses only the mechanical type/typeof portability adaptation.
     paths = [(ROOT / "src/workspace_preview.rs", "SCHEMA"),
+             (ROOT / "src/workspace_preview/project.rs", "PROJECT_SCHEMA"),
              (ROOT / "src/workspace_preview/domain.rs", "DOMAIN_SCHEMA")]
     parts = []
     for path, name in paths:
@@ -300,7 +301,9 @@ class PostgresFixture:
                  f"SET search_path={SCHEMA},pg_catalog;\n" + schema +
                  f"GRANT USAGE ON SCHEMA {SCHEMA} TO {RUNTIME};"
                  f"GRANT SELECT ON {SCHEMA}.principals,{SCHEMA}.workspaces,{SCHEMA}.memberships TO {RUNTIME};"
-                 f"GRANT SELECT,INSERT,UPDATE ON {SCHEMA}.work_items TO {RUNTIME};"
+                 f"GRANT SELECT,INSERT ON {SCHEMA}.project_catalog,{SCHEMA}.work_items TO {RUNTIME};"
+                 f"GRANT UPDATE(issued_count) ON {SCHEMA}.project_catalog TO {RUNTIME};"
+                 f"GRANT UPDATE(state,revision) ON {SCHEMA}.work_items TO {RUNTIME};"
                  f"GRANT SELECT,INSERT,UPDATE,DELETE ON {SCHEMA}.work_claims TO {RUNTIME};"
                  f"GRANT SELECT,INSERT ON {SCHEMA}.work_submissions,{SCHEMA}.work_approvals,{SCHEMA}.work_history TO {RUNTIME};")
         self.check_role()
@@ -510,7 +513,7 @@ class Domain:
         item = opaque(item)
         with self.backend.transaction(scope.workspace, write=True) as tx:
             authorize(tx, scope)
-            one(tx.query("INSERT INTO work_items VALUES(?,?,?,?,?,'ready',1) ON CONFLICT(workspace_id,project,issue_key) "
+            one(tx.query("INSERT INTO work_items(workspace_id,id,project,issue_key,title,state,revision) VALUES(?,?,?,?,?,'ready',1) ON CONFLICT(workspace_id,project,issue_key) "
                          "DO NOTHING RETURNING id", (scope.workspace, item, value(project), value(key), value(title))))
             event(tx, scope, item, 1, "created")
             return item

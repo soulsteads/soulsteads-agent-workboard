@@ -52,7 +52,7 @@ pub struct PgRepository {
 }
 
 fn marker(tx: &mut Transaction<'_>, instance: Uuid) -> Result<(), Error> {
-    let found = tx.query_opt("SELECT instance FROM workboard_pg_preview.preview_identity WHERE singleton=1 AND application='workboard-pg-preview' AND version=1", &[])?;
+    let found = tx.query_opt("SELECT instance FROM workboard_pg_preview.preview_identity WHERE singleton=1 AND application='workboard-pg-preview' AND version=4", &[])?;
     if found
         .map(|row| row.try_get::<_, String>(0))
         .transpose()?
@@ -72,12 +72,13 @@ fn principal(tx: &mut Transaction<'_>, actor: &PgPrincipal) -> Result<String, Er
     .transpose()?
     .ok_or(Error::Unavailable)
 }
-fn auth(tx: &mut Transaction<'_>, scope: &PgScope, write: bool) -> Result<String, Error> {
+fn auth(tx: &mut Transaction<'_>, scope: &PgScope, action: Action) -> Result<String, Error> {
     let kind = principal(tx, &scope.actor)?;
     let role=tx.query_opt("SELECT role FROM memberships WHERE workspace_id=$1 AND principal_id=$2 AND active=1 AND revision=$3", &[&scope.workspace.as_text(), &scope.actor.id.as_text(), &scope.revision])?.map(|r|r.try_get::<_,String>(0)).transpose()?;
-    match role.as_deref() {
-        Some("owner" | "member") => Ok(kind),
-        Some("viewer") if !write => Ok(kind),
+    match (role.as_deref(), action) {
+        (Some("owner"), _)
+        | (Some("member"), Action::Read | Action::Write)
+        | (Some("viewer"), Action::Read) => Ok(kind),
         _ => Err(Error::Unavailable),
     }
 }
@@ -92,33 +93,58 @@ fn event(
     Ok(())
 }
 fn item(row: Row) -> Result<WorkItem, Error> {
-    let id: String = row.try_get(0)?;
-    let state: String = row.try_get(4)?;
-    let submission: Option<String> = row.try_get(6)?;
-    Ok(WorkItem {
-        id: WorkItemId::parse(&id).map_err(|_| Error::InvalidStore)?,
-        project: row.try_get(1)?,
-        key: row.try_get(2)?,
-        title: row.try_get(3)?,
-        state: match state.as_str() {
-            "ready" => WorkState::Ready,
-            "claimed" => WorkState::Claimed,
-            "in_review" => WorkState::InReview,
-            "approved" => WorkState::Approved,
-            _ => return Err(Error::InvalidStore),
-        },
-        revision: row.try_get(5)?,
-        submission: submission
-            .map(|s| SubmissionId::parse(&s).map_err(|_| Error::InvalidStore))
-            .transpose()?,
-    })
+    domain::item_from_row((
+        row.try_get(0)?,
+        row.try_get(1)?,
+        row.try_get(2)?,
+        row.try_get(3)?,
+        row.try_get(4)?,
+        row.try_get(5)?,
+        row.try_get(6)?,
+        row.try_get(7)?,
+        row.try_get(8)?,
+    ))
 }
-const ITEM_SELECT: &str = "SELECT i.id,i.project,i.issue_key,i.title,i.state,i.revision,s.id FROM work_items i LEFT JOIN work_submissions s ON s.workspace_id=i.workspace_id AND s.item_id=i.id WHERE i.workspace_id=$1";
+const ITEM_SELECT: &str = "SELECT i.id,i.project,i.issue_key,i.title,i.state,i.revision,s.id,i.project_id,i.issue_fields FROM work_items i LEFT JOIN work_submissions s ON s.workspace_id=i.workspace_id AND s.item_id=i.id WHERE i.workspace_id=$1";
 fn read(tx: &mut Transaction<'_>, scope: &PgScope, id: WorkItemId) -> Result<WorkItem, Error> {
     item(
         tx.query_opt(
             &format!("{ITEM_SELECT} AND i.id=$2"),
             &[&scope.workspace.as_text(), &id.as_text()],
+        )?
+        .ok_or(Error::Unavailable)?,
+    )
+}
+fn project_record(row: Row) -> Result<ProjectRecord, Error> {
+    project::record((
+        row.try_get(0)?,
+        row.try_get(1)?,
+        row.try_get(2)?,
+        row.try_get(3)?,
+    ))
+}
+pub type PgProjectScope = project::SelectedProject<PgScope>;
+fn check_project(tx: &mut Transaction<'_>, scope: &PgProjectScope) -> Result<(), Error> {
+    let exists:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE workspace_id=$1 AND id=$2 AND project_key=$3)", &[&scope.workspace.workspace.as_text(),&scope.project.as_text(),&scope.key])?.try_get(0)?;
+    if exists {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
+}
+fn read_project(
+    tx: &mut Transaction<'_>,
+    scope: &PgProjectScope,
+    id: WorkItemId,
+) -> Result<WorkItem, Error> {
+    item(
+        tx.query_opt(
+            &format!("{ITEM_SELECT} AND i.id=$2 AND i.project_id=$3"),
+            &[
+                &scope.workspace.workspace.as_text(),
+                &id.as_text(),
+                &scope.project.as_text(),
+            ],
         )?
         .ok_or(Error::Unavailable)?,
     )
@@ -219,12 +245,20 @@ impl PgRepository {
         }
         Ok(tx)
     }
-    fn scoped(&mut self, scope: &PgScope, write: bool) -> Result<(Transaction<'_>, String), Error> {
+    fn scoped(
+        &mut self,
+        scope: &PgScope,
+        action: Action,
+    ) -> Result<(Transaction<'_>, String), Error> {
         if scope.actor.instance != self.instance {
             return Err(Error::Unavailable);
         }
-        let mut tx = self.transaction(if write { Some(scope.workspace) } else { None })?;
-        let kind = auth(&mut tx, scope, write)?;
+        let mut tx = self.transaction(if matches!(action, Action::Read) {
+            None
+        } else {
+            Some(scope.workspace)
+        })?;
+        let kind = auth(&mut tx, scope, action)?;
         Ok((tx, kind))
     }
     pub fn authenticate(&mut self, secret: &str) -> Result<PgPrincipal, Error> {
@@ -265,6 +299,142 @@ impl PgRepository {
             revision,
         })
     }
+    pub fn create_project(
+        &mut self,
+        scope: &PgScope,
+        project: crate::model::Project,
+    ) -> Result<ProjectRecord, Error> {
+        let (mut tx, _) = self.scoped(scope, Action::Manage)?;
+        project::validate_project(&project)?;
+        let generic:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM work_items WHERE workspace_id=$1 AND project_id IS NULL AND (project=$2 OR substr(issue_key,1,length($2::text)+1)=$2||'-'))", &[&scope.workspace.as_text(),&project.key])?.try_get(0)?;
+        if generic {
+            return Err(Error::Unavailable);
+        }
+        let id = ProjectId::parse(&Uuid::new_v4().to_string())?;
+        if tx.execute("INSERT INTO project_catalog(workspace_id,id,project_key,name,description,issued_count) VALUES($1,$2,$3,$4,$5,0) ON CONFLICT(workspace_id,project_key) DO NOTHING", &[&scope.workspace.as_text(),&id.as_text(),&project.key,&project.name,&project.description])?!=1{return Err(Error::Unavailable)}
+        tx.commit()?;
+        Ok(ProjectRecord { id, project })
+    }
+    pub fn list_projects(&mut self, scope: &PgScope) -> Result<Vec<ProjectRecord>, Error> {
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
+        let rows=tx.query("SELECT id,project_key,name,description FROM project_catalog WHERE workspace_id=$1 ORDER BY project_key", &[&scope.workspace.as_text()])?.into_iter().map(project_record).collect::<Result<Vec<_>,_>>()?;
+        tx.commit()?;
+        Ok(rows)
+    }
+    fn select_project_by(
+        &mut self,
+        scope: &PgScope,
+        value: &str,
+        by_id: bool,
+    ) -> Result<PgProjectScope, Error> {
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
+        let sql = if by_id {
+            "SELECT id,project_key,name,description FROM project_catalog WHERE workspace_id=$1 AND id=$2"
+        } else {
+            "SELECT id,project_key,name,description FROM project_catalog WHERE workspace_id=$1 AND project_key=$2"
+        };
+        let row = project_record(
+            tx.query_opt(sql, &[&scope.workspace.as_text(), &value])?
+                .ok_or(Error::Unavailable)?,
+        )?;
+        tx.commit()?;
+        Ok(PgProjectScope {
+            workspace: scope.clone(),
+            project: row.id,
+            key: row.project.key,
+        })
+    }
+    pub fn select_project(&mut self, scope: &PgScope, key: &str) -> Result<PgProjectScope, Error> {
+        self.select_project_by(scope, key, false)
+    }
+    pub fn select_project_id(
+        &mut self,
+        scope: &PgScope,
+        id: ProjectId,
+    ) -> Result<PgProjectScope, Error> {
+        self.select_project_by(scope, &id.as_text(), true)
+    }
+    pub fn create_project_issue(
+        &mut self,
+        scope: &PgProjectScope,
+        title: &str,
+        fields: ProjectIssueFields,
+    ) -> Result<WorkItem, Error> {
+        let (mut tx, _) = self.scoped(&scope.workspace, Action::Write)?;
+        check_project(&mut tx, scope)?;
+        let encoded = project::encoded_fields(title, &fields)?;
+        let count:i64=tx.query_one("UPDATE project_catalog SET issued_count=issued_count+1 WHERE workspace_id=$1 AND id=$2 AND project_key=$3 RETURNING issued_count", &[&scope.workspace.workspace.as_text(),&scope.project.as_text(),&scope.key])?.try_get(0)?;
+        let key = format!("{}-{count}", scope.key);
+        let collision: bool = tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM work_items WHERE workspace_id=$1 AND issue_key=$2)",
+                &[&scope.workspace.workspace.as_text(), &key],
+            )?
+            .try_get(0)?;
+        if collision {
+            return Err(Error::Unavailable);
+        }
+        let id = WorkItemId::new_project_item();
+        tx.execute("INSERT INTO work_items(workspace_id,id,project,issue_key,title,state,revision,project_id,issue_fields) VALUES($1,$2,$3,$4,$5,'backlog',1,$6,$7)", &[&scope.workspace.workspace.as_text(),&id.as_text(),&scope.key,&key,&title,&scope.project.as_text(),&encoded])?;
+        event(&mut tx, &scope.workspace, id, 1, "created")?;
+        tx.commit()?;
+        Ok(WorkItem {
+            id,
+            project: scope.key.clone(),
+            key,
+            title: title.into(),
+            state: WorkState::Backlog,
+            revision: 1,
+            submission: None,
+            project_id: Some(scope.project),
+            fields: Some(fields),
+        })
+    }
+    pub fn read_project_issue(
+        &mut self,
+        scope: &PgProjectScope,
+        id: WorkItemId,
+    ) -> Result<WorkItem, Error> {
+        let (mut tx, _) = self.scoped(&scope.workspace, Action::Read)?;
+        check_project(&mut tx, scope)?;
+        let result = read_project(&mut tx, scope, id)?;
+        tx.commit()?;
+        Ok(result)
+    }
+    pub fn list_project_issues(&mut self, scope: &PgProjectScope) -> Result<Vec<WorkItem>, Error> {
+        let (mut tx, _) = self.scoped(&scope.workspace, Action::Read)?;
+        check_project(&mut tx, scope)?;
+        let result = tx
+            .query(
+                &format!("{ITEM_SELECT} AND i.project_id=$2 ORDER BY i.id"),
+                &[
+                    &scope.workspace.workspace.as_text(),
+                    &scope.project.as_text(),
+                ],
+            )?
+            .into_iter()
+            .map(item)
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit()?;
+        Ok(result)
+    }
+    pub fn ready_project_issue(
+        &mut self,
+        scope: &PgProjectScope,
+        id: WorkItemId,
+        expected: i64,
+    ) -> Result<WorkItem, Error> {
+        let (mut tx, _) = self.scoped(&scope.workspace, Action::Write)?;
+        check_project(&mut tx, scope)?;
+        let mut row = read_project(&mut tx, scope, id)?;
+        if row.revision != expected || row.state != WorkState::Backlog {
+            return Err(Error::Unavailable);
+        }
+        row.revision = advance(&mut tx, &scope.workspace, id, expected, "ready", "ready")?;
+        row.state = WorkState::Ready;
+        tx.commit()?;
+        Ok(row)
+    }
     pub fn create_work_item(
         &mut self,
         scope: &PgScope,
@@ -272,8 +442,12 @@ impl PgRepository {
         key: &str,
         title: &str,
     ) -> Result<WorkItemId, Error> {
-        let (mut tx, _) = self.scoped(scope, true)?;
+        let (mut tx, _) = self.scoped(scope, Action::Write)?;
         let (project, key, title) = (value(project)?, value(key)?, value(title)?);
+        let catalogued:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM project_catalog WHERE workspace_id=$1 AND (project_key=$2 OR substr($3::text,1,length(project_key)+1)=project_key||'-'))", &[&scope.workspace.as_text(),&project,&key])?.try_get(0)?;
+        if catalogued {
+            return Err(Error::Unavailable);
+        }
         let id = WorkItemId::parse(&Uuid::new_v4().to_string())?;
         if tx.execute("INSERT INTO work_items(workspace_id,id,project,issue_key,title,state,revision) VALUES($1,$2,$3,$4,$5,'ready',1) ON CONFLICT(workspace_id,project,issue_key) DO NOTHING", &[&scope.workspace.as_text(),&id.as_text(),&project,&key,&title])?!=1{return Err(Error::Unavailable)}
         event(&mut tx, scope, id, 1, "created")?;
@@ -281,13 +455,13 @@ impl PgRepository {
         Ok(id)
     }
     pub fn read_work_item(&mut self, scope: &PgScope, id: WorkItemId) -> Result<WorkItem, Error> {
-        let (mut tx, _) = self.scoped(scope, false)?;
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
         let result = read(&mut tx, scope, id)?;
         tx.commit()?;
         Ok(result)
     }
     pub fn list_work_items(&mut self, scope: &PgScope) -> Result<Vec<WorkItem>, Error> {
-        let (mut tx, _) = self.scoped(scope, false)?;
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
         let result = tx
             .query(
                 &format!("{ITEM_SELECT} ORDER BY i.id"),
@@ -306,14 +480,19 @@ impl PgRepository {
         expected: i64,
         seconds: i64,
     ) -> Result<PgClaim, Error> {
-        let (mut tx, kind) = self.scoped(scope, true)?;
+        let (mut tx, kind) = self.scoped(scope, Action::Write)?;
         if kind != "agent" {
             return Err(Error::Unavailable);
         }
         let now = clock()?;
         let expires_at = expiry(now, seconds)?;
         let current = read(&mut tx, scope, id)?;
-        if current.revision != expected {
+        if current.revision != expected
+            || current
+                .fields
+                .as_ref()
+                .is_some_and(|fields| fields.kind == crate::model::IssueKind::Epic)
+        {
             return Err(Error::Unavailable);
         }
         match current.state {
@@ -355,7 +534,7 @@ impl PgRepository {
         claim: &PgClaim,
         seconds: i64,
     ) -> Result<PgClaim, Error> {
-        let (mut tx, _) = self.scoped(scope, true)?;
+        let (mut tx, _) = self.scoped(scope, Action::Write)?;
         let now = clock()?;
         check_claim(&mut tx, scope, claim, now)?;
         let expires_at = expiry(now, seconds)?;
@@ -397,7 +576,7 @@ impl PgRepository {
         summary: &str,
         evidence: &[WorkEvidence],
     ) -> Result<SubmissionId, Error> {
-        let (mut tx, _) = self.scoped(scope, true)?;
+        let (mut tx, _) = self.scoped(scope, Action::Write)?;
         check_claim(&mut tx, scope, claim, clock()?)?;
         let summary = value(summary)?;
         if evidence.is_empty() || evidence.len() > 64 {
@@ -434,7 +613,7 @@ impl PgRepository {
         item: WorkItemId,
         submission: SubmissionId,
     ) -> Result<WorkSubmission, Error> {
-        let (mut tx, _) = self.scoped(scope, false)?;
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
         let row=tx.query_opt("SELECT principal_id,revision,summary,evidence FROM work_submissions WHERE workspace_id=$1 AND item_id=$2 AND id=$3", &[&scope.workspace.as_text(),&item.as_text(),&submission.as_text()])?.ok_or(Error::Unavailable)?;
         let worker =
             PrincipalId::parse(&row.try_get::<_, String>(0)?).map_err(|_| Error::InvalidStore)?;
@@ -458,7 +637,7 @@ impl PgRepository {
         expected: i64,
         note: &str,
     ) -> Result<(), Error> {
-        let (mut tx, _) = self.scoped(scope, true)?;
+        let (mut tx, _) = self.scoped(scope, Action::Write)?;
         let current = read(&mut tx, scope, item)?;
         if current.state != WorkState::InReview || current.revision != expected {
             return Err(Error::Unavailable);
@@ -485,7 +664,7 @@ impl PgRepository {
         item: WorkItemId,
         submission: SubmissionId,
     ) -> Result<WorkApproval, Error> {
-        let (mut tx, _) = self.scoped(scope, false)?;
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
         let row=tx.query_opt("SELECT reviewer_id,revision,note FROM work_approvals WHERE workspace_id=$1 AND item_id=$2 AND submission_id=$3", &[&scope.workspace.as_text(),&item.as_text(),&submission.as_text()])?.ok_or(Error::Unavailable)?;
         let reviewer =
             PrincipalId::parse(&row.try_get::<_, String>(0)?).map_err(|_| Error::InvalidStore)?;
@@ -503,7 +682,7 @@ impl PgRepository {
         scope: &PgScope,
         id: WorkItemId,
     ) -> Result<Vec<WorkEvent>, Error> {
-        let (mut tx, _) = self.scoped(scope, false)?;
+        let (mut tx, _) = self.scoped(scope, Action::Read)?;
         read(&mut tx, scope, id)?;
         let rows=tx.query("SELECT revision,principal_id,membership_revision,event FROM work_history WHERE workspace_id=$1 AND item_id=$2 ORDER BY revision", &[&scope.workspace.as_text(),&id.as_text()])?;
         let result = rows
@@ -779,6 +958,207 @@ mod tests {
         assert_eq!(tx.execute("UPDATE memberships SET active=$1,revision=revision+1 WHERE workspace_id=$2 AND principal_id=$3", &[&active,&workspace.as_text(),&principal.as_text()]).map_err(|_|Error::Storage).unwrap(),1);
         tx.commit().map_err(|_| Error::Storage).unwrap();
     }
+    fn project_fixture(key: &str) -> crate::model::Project {
+        crate::model::Project {
+            key: key.into(),
+            name: "Shared planning".into(),
+            description: "Line one\nLine two".into(),
+        }
+    }
+    fn fields() -> ProjectIssueFields {
+        ProjectIssueFields {
+            kind: crate::model::IssueKind::Story,
+            description: "Preserve description\nexactly".into(),
+            acceptance_criteria: vec!["First".into(), "Second".into()],
+            labels: vec![" needs review ".into(), "ux".into()],
+            estimate: Some(2.5),
+            priority: crate::model::Priority::High,
+            metadata: std::collections::BTreeMap::from([(
+                "fixture".into(),
+                serde_json::json!({"nested":[1,true,"value"]}),
+            )]),
+        }
+    }
+    // Same actual typed v4 storage methods on each backend, not a command
+    // adapter, model or mocked database. Legacy command parity is separate.
+    macro_rules! project_scenario {
+        ($repo:expr,$a:expr,$b:expr,$worker:expr,$viewer:expr,$reviewer:expr) => {{
+            let repo = &mut $repo;
+            assert!(matches!(
+                repo.create_project(&$worker, project_fixture("ALPHA")),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.create_project(&$viewer, project_fixture("ALPHA")),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.create_project(&$a, project_fixture("alpha")),
+                Err(Error::InvalidValue)
+            ));
+            let pa = repo.create_project(&$a, project_fixture("ALPHA")).unwrap();
+            let pb = repo.create_project(&$b, project_fixture("ALPHA")).unwrap();
+            let beta = repo.create_project(&$a, project_fixture("BETA")).unwrap();
+            assert_ne!(pa.id, pb.id);
+            assert!(matches!(
+                repo.create_project(&$a, project_fixture("ALPHA")),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.select_project_id(&$a, pb.id),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.select_project_id(&$b, pa.id),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.create_work_item(&$a, "ALPHA", "generic", "same"),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.create_work_item(&$a, "generic", "ALPHA-1", "same"),
+                Err(Error::Unavailable)
+            ));
+            repo.create_work_item(&$a, "generic", "RESERVED-1", "same")
+                .unwrap();
+            assert!(matches!(
+                repo.create_project(&$a, project_fixture("RESERVED")),
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(
+                repo.list_projects(&$viewer)
+                    .unwrap()
+                    .iter()
+                    .map(|p| p.project.key.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["ALPHA", "BETA"]
+            );
+            let owner = repo.select_project(&$a, "ALPHA").unwrap();
+            let worker = repo.select_project_id(&$worker, pa.id).unwrap();
+            let viewer = repo.select_project(&$viewer, "ALPHA").unwrap();
+            let foreign = repo.select_project(&$b, "ALPHA").unwrap();
+            let beta_scope = repo.select_project_id(&$a, beta.id).unwrap();
+            assert_eq!(owner.id(), pa.id);
+            assert_eq!(worker.key(), "ALPHA");
+            let mut invalid = fields();
+            invalid.labels = vec![" ".into()];
+            assert!(matches!(
+                repo.create_project_issue(&worker, "invalid", invalid),
+                Err(Error::InvalidValue)
+            ));
+            let mut invalid = fields();
+            invalid.estimate = Some(-1.0);
+            assert!(matches!(
+                repo.create_project_issue(&worker, "invalid", invalid),
+                Err(Error::InvalidValue)
+            ));
+            let mut invalid = fields();
+            invalid.kind = crate::model::IssueKind::Subtask;
+            assert!(matches!(
+                repo.create_project_issue(&worker, "invalid", invalid),
+                Err(Error::InvalidValue)
+            ));
+            assert!(matches!(
+                repo.create_project_issue(&viewer, "not allowed", fields()),
+                Err(Error::Unavailable)
+            ));
+            let issue = repo
+                .create_project_issue(&worker, "  exact title  ", fields())
+                .unwrap();
+            assert_eq!(issue.key, "ALPHA-1");
+            assert_eq!(issue.project_id, Some(pa.id));
+            assert_eq!(issue.fields, Some(fields()));
+            assert_eq!(issue.title, "  exact title  ");
+            assert_eq!(issue.state, WorkState::Backlog);
+            assert_eq!(issue.revision, 1);
+            let other = repo
+                .create_project_issue(&foreign, "same", fields())
+                .unwrap();
+            assert_eq!(other.key, "ALPHA-1");
+            assert_ne!(issue.id, other.id);
+            let beta_issue = repo
+                .create_project_issue(&beta_scope, "same", fields())
+                .unwrap();
+            assert_eq!(beta_issue.key, "BETA-1");
+            assert!(matches!(
+                repo.read_project_issue(&foreign, issue.id),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.read_project_issue(&beta_scope, issue.id),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.read_work_item(&$b, issue.id),
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(repo.list_project_issues(&viewer).unwrap().len(), 1);
+            assert_eq!(repo.read_project_issue(&viewer, issue.id).unwrap(), issue);
+            assert!(matches!(
+                repo.claim_work_item(&$worker, issue.id, 1, 120),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.ready_project_issue(&viewer, issue.id, 1),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.ready_project_issue(&worker, issue.id, 2),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.ready_project_issue(&beta_scope, issue.id, 1),
+                Err(Error::Unavailable)
+            ));
+            let ready = repo.ready_project_issue(&worker, issue.id, 1).unwrap();
+            assert_eq!(ready.state, WorkState::Ready);
+            assert_eq!(ready.revision, 2);
+            assert!(matches!(
+                repo.ready_project_issue(&worker, issue.id, 2),
+                Err(Error::Unavailable)
+            ));
+            let claim = repo.claim_work_item(&$worker, issue.id, 2, 120).unwrap();
+            let submission = repo
+                .submit_work(&$worker, &claim, "done", &evidence())
+                .unwrap();
+            assert!(matches!(
+                repo.approve_work(&$worker, issue.id, submission, 4, "self"),
+                Err(Error::Unavailable)
+            ));
+            repo.approve_work(&$reviewer, issue.id, submission, 4, "independent")
+                .unwrap();
+            let approved = repo.read_project_issue(&owner, issue.id).unwrap();
+            assert_eq!(approved.state, WorkState::Approved);
+            assert_eq!(approved.revision, 5);
+            assert_eq!(approved.fields, Some(fields()));
+            assert_eq!(
+                repo.read_work_submission(&$a, issue.id, submission)
+                    .unwrap()
+                    .evidence,
+                evidence()
+            );
+            assert_eq!(
+                repo.work_history(&$a, issue.id)
+                    .unwrap()
+                    .iter()
+                    .map(|event| event.event.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["created", "ready", "claimed", "submitted", "approved"]
+            );
+            let mut epic = fields();
+            epic.kind = crate::model::IssueKind::Epic;
+            let epic = repo.create_project_issue(&worker, "Epic", epic).unwrap();
+            assert_eq!(epic.key, "ALPHA-2");
+            repo.ready_project_issue(&worker, epic.id, 1).unwrap();
+            assert!(matches!(
+                repo.claim_work_item(&$worker, epic.id, 2, 120),
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(repo.list_project_issues(&viewer).unwrap().len(), 2);
+            (pa.id, issue.id, submission, pb.id)
+        }};
+    }
     // Exact fixture row sets and normalized ACLs, never printed or returned
     // outside this private synthetic test. Role identities preexist in this
     // single cluster; global role provisioning is not a restore operation.
@@ -789,6 +1169,7 @@ mod tests {
             "workboard_pg_preview.workspaces",
             "workboard_pg_preview.memberships",
             "workboard_pg_preview.items",
+            "workboard_pg_preview.project_catalog",
             "workboard_pg_preview.work_items",
             "workboard_pg_preview.work_claims",
             "workboard_pg_preview.work_submissions",
@@ -811,6 +1192,7 @@ mod tests {
             "SELECT to_jsonb(g)::text FROM (SELECT n.nspname,c.relname,a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a WHERE n.nspname IN ('workboard_pg_preview','sibling_fixture') AND c.relkind='r' ORDER BY 1,2,3,4,5,6) g",
             "SELECT to_jsonb(g)::text FROM (SELECT n.nspname,a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a WHERE n.nspname IN ('workboard_pg_preview','sibling_fixture') ORDER BY 1,2,3,4,5) g",
             "SELECT to_jsonb(g)::text FROM (SELECT a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(d.datacl,pg_catalog.acldefault('d',d.datdba))) a WHERE d.datname=current_database() ORDER BY 1,2,3,4) g",
+            "SELECT to_jsonb(g)::text FROM (SELECT n.nspname,c.relname,t.attname,a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_attribute t JOIN pg_catalog.pg_class c ON c.oid=t.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) a WHERE n.nspname IN ('workboard_pg_preview','sibling_fixture') AND t.attnum>0 AND NOT t.attisdropped ORDER BY 1,2,3,4,5,6,7) g",
         ] {
             let mut grants: Vec<String> = client
                 .query(sql, &[])
@@ -831,6 +1213,10 @@ mod tests {
             "SELECT * FROM sibling_fixture.private_item",
             "DELETE FROM sibling_fixture.private_item",
             "UPDATE workboard_pg_preview.memberships SET active=1",
+            "UPDATE workboard_pg_preview.project_catalog SET project_key='CHANGED'",
+            "UPDATE workboard_pg_preview.project_catalog SET name='changed'",
+            "UPDATE workboard_pg_preview.work_items SET issue_fields='changed'",
+            "UPDATE workboard_pg_preview.work_items SET title='changed'",
             "DELETE FROM workboard_pg_preview.work_history",
             "UPDATE workboard_pg_preview.work_submissions SET summary='changed'",
             "DELETE FROM workboard_pg_preview.work_submissions",
@@ -1064,6 +1450,8 @@ mod tests {
         let _ = scenario!(sqlite, a, b, worker, viewer);
         let (sqlite_approved, sqlite_submission) =
             review_scenario!(sqlite, a, b, worker, viewer, reviewer);
+        let (sqlite_project, sqlite_project_item, sqlite_project_submission, _) =
+            project_scenario!(sqlite, a, b, worker, viewer, reviewer);
         // Actual expiry, not a fabricated caller clock.
         let expiry_item = sqlite
             .create_work_item(&a, "project", "EXPIRED-1", "same")
@@ -1205,6 +1593,30 @@ mod tests {
                 .state,
             WorkState::InReview
         );
+        let sqlite_restored_project = sqlite_restored
+            .select_project_id(&restored_a, sqlite_project)
+            .unwrap();
+        assert_eq!(
+            sqlite_restored
+                .read_project_issue(&sqlite_restored_project, sqlite_project_item)
+                .unwrap()
+                .fields,
+            Some(fields())
+        );
+        assert_eq!(
+            sqlite_restored
+                .read_work_approval(&restored_a, sqlite_project_item, sqlite_project_submission)
+                .unwrap()
+                .revision,
+            5
+        );
+        assert_eq!(
+            sqlite_restored
+                .create_project_issue(&sqlite_restored_project, "restored", fields())
+                .unwrap()
+                .key,
+            "ALPHA-3"
+        );
         let positive = sqlite_restored
             .create_work_item(&restored_a, "project", "RESTORED-POSITIVE", "same")
             .unwrap();
@@ -1217,6 +1629,26 @@ mod tests {
         );
         drop(sqlite_restored);
         assert!(fs::read(&original_path).unwrap() == original_bytes);
+        // Old preview schema marker refuses before repository activity; the
+        // fixture alone may rotate this marker while no runtime is active.
+        control
+            .execute(
+                "UPDATE preview_identity SET version=1 WHERE singleton=1",
+                &[],
+            )
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        assert!(matches!(
+            PgRepository::new(client(&f, "workboard_runtime", &f.runtime), instance),
+            Err(Error::InvalidStore)
+        ));
+        control
+            .execute(
+                "UPDATE preview_identity SET version=4 WHERE singleton=1",
+                &[],
+            )
+            .map_err(|_| Error::Storage)
+            .unwrap();
         assert!(matches!(
             PgRepository::new(client(&f, "workboard_runtime", &f.runtime), Uuid::new_v4()),
             Err(Error::InvalidStore)
@@ -1240,6 +1672,23 @@ mod tests {
         let reviewer = pg.select_scope(&pr, wa).unwrap();
         let id = scenario!(pg, a, b, worker, viewer);
         let (approved, approved_submission) = review_scenario!(pg, a, b, worker, viewer, reviewer);
+        let (pg_project, pg_project_item, pg_project_submission, foreign_project) =
+            project_scenario!(pg, a, b, worker, viewer, reviewer);
+        let stale_project = pg.select_project(&worker, "ALPHA").unwrap();
+        // Actual composite workspace/project/key FK under the restricted
+        // application role: foreign ID and mismatched key must fail, not
+        // allocate a row or consume the project counter.
+        let mut restricted = client(&f, "workboard_runtime", &f.runtime);
+        for (project, key) in [(foreign_project, "ALPHA"), (pg_project, "BETA")] {
+            let fake = Uuid::new_v4().to_string();
+            let encoded = project::encoded_fields("invalid", &fields()).unwrap();
+            let err=restricted.execute("INSERT INTO workboard_pg_preview.work_items(workspace_id,id,project,issue_key,title,state,revision,project_id,issue_fields) VALUES($1,$2,$3,'FK-INVALID','same','backlog',1,$4,$5)", &[&wa.as_text(),&fake,&key,&project.as_text(),&encoded]).expect_err("wrong scoped project relationship must fail");
+            assert_eq!(
+                err.code(),
+                Some(&postgres::error::SqlState::FOREIGN_KEY_VIOLATION)
+            );
+        }
+        drop(restricted);
         let expiry_item = pg
             .create_work_item(&a, "project", "EXPIRED-1", "same")
             .unwrap();
@@ -1324,6 +1773,36 @@ mod tests {
         ));
         let fresh = pg.select_scope(&pw, wa).unwrap();
         assert!(matches!(
+            pg.create_project_issue(&stale_project, "stale", fields()),
+            Err(Error::Unavailable)
+        ));
+        let fresh_project = pg.select_project(&fresh, "ALPHA").unwrap();
+        let project_gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut keys = std::thread::scope(|threads| {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let gate = project_gate.clone();
+                let scope = fresh_project.clone();
+                let f = &f;
+                handles.push(threads.spawn(move || {
+                    let mut repo =
+                        PgRepository::new(client(f, "workboard_runtime", &f.runtime), instance)
+                            .unwrap();
+                    gate.wait();
+                    repo.create_project_issue(&scope, "concurrent", fields())
+                        .unwrap()
+                        .key
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["ALPHA-3", "ALPHA-4"]);
+        assert_eq!(pg.list_project_issues(&fresh_project).unwrap().len(), 4);
+        assert!(matches!(
             pg.renew_work_claim(&worker, &stale_claim, 120),
             Err(Error::Unavailable)
         ));
@@ -1383,23 +1862,9 @@ mod tests {
         assert_eq!(winners, 1);
         assert_eq!(pg.work_history(&a, race).unwrap().len(), 2);
         drop(pg);
-        // Restricted runtime cannot rewrite or remove even synthetic evidence
-        // and review records. Use separate statements, not an aborted tx.
+        // Check restricted source role as well as restored role.
         let mut restricted = client(&f, "workboard_runtime", &f.runtime);
-        for sql in [
-            "UPDATE workboard_pg_preview.work_submissions SET summary='changed'",
-            "DELETE FROM workboard_pg_preview.work_submissions",
-            "UPDATE workboard_pg_preview.work_approvals SET note='changed'",
-            "DELETE FROM workboard_pg_preview.work_approvals",
-        ] {
-            let err = restricted
-                .execute(sql, &[])
-                .expect_err("fixture runtime must not mutate review records");
-            assert_eq!(
-                err.code(),
-                Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
-            );
-        }
+        check_restricted(&mut restricted);
         drop(restricted);
         let mut reopened =
             PgRepository::new(client(&f, "workboard_runtime", &f.runtime), instance).unwrap();
@@ -1593,6 +2058,41 @@ mod tests {
             snapshot(&mut restored_control) == before,
             "read or refusal changed restored rows"
         );
+        assert!(matches!(
+            restored.read_project_issue(&fresh_project, pg_project_item),
+            Err(Error::Unavailable)
+        ));
+        let restored_project = restored
+            .select_project_id(&owner_scope, pg_project)
+            .unwrap();
+        assert_eq!(
+            restored
+                .read_project_issue(&restored_project, pg_project_item)
+                .unwrap()
+                .fields,
+            Some(fields())
+        );
+        assert_eq!(
+            restored
+                .read_work_approval(&owner_scope, pg_project_item, pg_project_submission)
+                .unwrap()
+                .revision,
+            5
+        );
+        assert_eq!(
+            restored
+                .list_project_issues(&restored_project)
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            restored
+                .create_project_issue(&restored_project, "restored", fields())
+                .unwrap()
+                .key,
+            "ALPHA-5"
+        );
         let positive = restored
             .create_work_item(&owner_scope, "project", "RESTORED-POSITIVE", "same")
             .unwrap();
@@ -1626,6 +2126,9 @@ mod tests {
             source_marker
         );
         drop(source);
+        println!(
+            "PASS: actual v4 typed project catalog, fields, role/scope/FK fences, counters, backlog/ready/review and restored project origin/counter"
+        );
         println!(
             "PASS: actual pg_dump/pg_restore rows, ACLs, fresh origin, held state and original database; closed SQLite file restore"
         );

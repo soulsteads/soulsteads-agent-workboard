@@ -1,11 +1,12 @@
 # Workboard-shaped PostgreSQL parity fixture
 
 **Status: disposable database conformance test, not a product backend.**
-The standalone Workboard SQLite default and the separate workspace SQLite
-pilot remain unchanged. Optional shared PostgreSQL support is not shipped.
-This fixture is stacked on the internal v3 issue lifecycle in
-[#169](https://github.com/soulsteads/soulsteads-agent-workboard/pull/169)
-at `8bd35bf6`; it is not a migration or test of a live board.
+The standalone Workboard SQLite default remains unchanged. Optional shared
+PostgreSQL support is not shipped. This source-mapped generic lifecycle
+reference originated on [#169](https://github.com/soulsteads/soulsteads-agent-workboard/pull/169)
+at `8bd35bf6`; this integration uses the v4 schema from #175. It is not a
+migration or test of a live board. Actual typed project operations are tested
+separately through [the Rust storage preview](workspace-postgres-rust.md).
 
 ## Run the fixture
 
@@ -39,18 +40,19 @@ No host service, firewall, permission or resolver changes are required.
 
 ## How the comparison works
 
-The script extracts and executes the exact v3 SQLite schema text from
-[`src/workspace_preview.rs`](../src/workspace_preview.rs) and
-[`src/workspace_preview/domain.rs`](../src/workspace_preview/domain.rs).
-At the pinned v3 commit the concatenated schema SHA-256 is
-`5285e707773f078b2824a7e79165980cadaa7d795b6c35a7299e61f77e1a8ae8`.
+The script extracts and executes the exact v4 SQLite schema text from
+[`src/workspace_preview.rs`](../src/workspace_preview.rs),
+[`src/workspace_preview/project.rs`](../src/workspace_preview/project.rs), and
+[`src/workspace_preview/domain.rs`](../src/workspace_preview/domain.rs), in
+that order. The concatenated v4 schema SHA-256 is
+`d89de82b2d96003cdbdda36ac46cafa6f8712529f234003b8f70a6dba077c02b`.
 The PostgreSQL analogue adapts blob/integer types and the SQLite-specific
 `typeof` checks; it retains the workspace-qualified keys, unique constraints,
 roles, states and relationships. Its schema SHA-256 is
-`47a02cc789e49774d129a3570b8efb8ae09c702b303885ece8f853c5f520f18b`.
+`08c1cc7d0961cbf60c07baaf5f81e4baf5a1f935b5899a784db0c9be90dee894`.
 
 The same small Python transition harness is mapped to the corresponding
-v3 Rust repository methods and SQL invariants. It executes the scenarios on
+generic Rust lifecycle methods and SQL invariants. It executes the scenarios on
 both actual engines, not on an in-memory mock. It uses deterministic
 synthetic canonical v4-shaped UUID identities (derived from SHA-256 only for
 repeatable comparisons, not production identity generation), separately admitted
@@ -58,7 +60,7 @@ fixture scope, private lease
 generations, a controlled host-fixture clock, and bounded evidence values.
 The SQLite reference is **not** the Rust repository or its authentication
 entrypoint: it uses its exact schema and a source-mapped transition
-implementation. The existing Rust v3 qualification remains separate.
+implementation. The project catalog is empty in this generic reference. Actual v4 typed project qualification remains separate.
 
 SQLite uses immediate write transactions. For the PostgreSQL proof, each
 writing client opens a real transaction, takes a transaction-scoped
@@ -68,7 +70,7 @@ atomically. Host fixture membership changes use the same lock. The
 compare-and-set update is still required. Read transactions use a consistent
 snapshot and current scope. This deliberately conservative policy serializes
 writes **within one workspace**, not across all workspaces, and is a
-candidate implementation strategy to evaluate in a real Rust adapter.
+same strategy used by the separate Rust preview.
 Raw database principals are trusted infrastructure identities, not team
 users; this is not database row-level security or an adversarial arbitrary
 SQL sandbox.
@@ -109,9 +111,9 @@ cluster is not full disaster recovery or a lease-resume protocol.
    defaults. Define a narrow internal typed domain/authority contract and
    run the existing SQLite v3 integration cases through it without changing
    semantics.
-2. After independent dependency/license and architecture review, add a
-   feature-gated, locked PostgreSQL driver and a **separate** implementation
-   of that contract. Require an explicitly configured trusted host DSN,
+2. Independently review the feature-gated, locked PostgreSQL driver and
+   its separate v4 storage implementation, then qualify an explicitly
+   configured trusted host DSN,
    verified connection identity/TLS policy, private credential handling,
    schema-version validation, bounded pool/queries and a limited runtime
    database role. Never accept a DSN or tenant identity from a work item
@@ -129,6 +131,4 @@ cluster is not full disaster recovery or a lease-resume protocol.
    production release qualification. Only an explicitly chosen, fully
    qualified PostgreSQL backend should permit shared database deployments.
 
-No driver, schema provisioning command, service setting, migration,
-backend selection, product API or default change is included in this
-test-only draft.
+This Python reference does not exercise the Rust driver, a schema provisioning command, service setting, migration, backend selection, product API or default implementation.

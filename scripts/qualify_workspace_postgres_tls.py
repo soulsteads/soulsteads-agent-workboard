@@ -106,7 +106,7 @@ def main():
         certificates(tool,root);fixture.start();fixture.bootstrap(schemas()[1]);instance=str(uuid.uuid4());workspace=str(uuid.uuid4())
         fixture.sql(ADMIN,f'ALTER SCHEMA {SCHEMA} RENAME TO workboard_pg_preview;'
                     'CREATE TABLE workboard_pg_preview.preview_identity(singleton bigint PRIMARY KEY CHECK(singleton=1), application text NOT NULL, version bigint NOT NULL, instance text NOT NULL);'
-                    f"INSERT INTO workboard_pg_preview.preview_identity VALUES(1,'workboard-pg-preview',1,'{instance}');"
+                    f"INSERT INTO workboard_pg_preview.preview_identity VALUES(1,'workboard-pg-preview',4,'{instance}');"
                     f'GRANT SELECT ON workboard_pg_preview.preview_identity TO {RUNTIME};')
         owner,worker=str(uuid.uuid4()),str(uuid.uuid4());owner_bytes=secrets.token_bytes(32);worker_bytes=secrets.token_bytes(32)
         for principal,kind,raw in ((owner,'human',owner_bytes),(worker,'agent',worker_bytes)):

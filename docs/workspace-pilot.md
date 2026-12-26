@@ -13,6 +13,7 @@ On a supported Unix host with the repository and Rust installed:
 
 ```sh
 cargo test --locked --features workspace-preview --lib workspace_preview
+cargo test --locked --features workspace-preview --test workspace_preview_http
 cargo clippy --locked --all-targets --features workspace-preview -- -D warnings
 ```
 
@@ -70,9 +71,9 @@ trusted physical ancestry. The experiment only accepts the distinct filename
 `workspace-pilot.sqlite3` in that directory, not Workboard's existing default
 `workboard.sqlite3`. Creation refuses an existing file or recovery sidecar.
 Reopen checks the existing owner-private regular file, link count, SQLite
-header, explicit application ID and schema version 3, and journal mode.
+header, explicit application ID and schema version 4, and journal mode.
 A foreign or older format (including the preceding disposable pilot versions
-1 and 2) is refused; no automatic conversion or adoption.
+1 through 3) is refused; no automatic conversion or adoption.
 The owner and root must keep the path stable; this is not a descriptor-bound
 SQLite engine open or isolation from a hostile process running under the
 same UID. Do not point it at real state or run it over untrusted directories.
@@ -92,8 +93,9 @@ sentinel state.
 
 ## Exercise the first scoped issue lifecycle
 
-The version 3 pilot adds a separate Workboard-shaped domain repository within
-the same experimental SQLite file. A verified workspace member creates a
+The earlier domain pilot introduced a Workboard-shaped repository within
+the experimental SQLite file; this version 4 pilot retains that generic
+fixture flow and adds an explicit project catalog below. A verified workspace member creates a
 work item with a workspace-local project, issue key and title. Two workspaces
 can have identical project/key/title values but distinct opaque issue IDs;
 a duplicate project/key in one workspace is refused. An authorized viewer
@@ -127,6 +129,136 @@ identities, and real scoped transport remain unimplemented. Distinct pilot
 principals do not prove independent human operators. A lost lease object
 requires expiry or explicit future recovery; it is not silently reconstituted.
 
+## Follow the test-only HTTP user flow
+
+The integration fixture `tests/workspace_preview_http.rs` uses real Axum
+routing, HTTP headers, method/path and JSON extraction, and the isolated
+version 4 SQLite repository using its earlier generic ready-item fixture.
+Requests go through the router in-process;
+there is no listening socket, installed UI, production web route, or real
+account. It uses the Workboard convention of separate human cookie sessions
+and agent bearer access; fixture credential issuance and sign-in are **not**
+the production authentication contract.
+
+| Fixture action | Expected result |
+| --- | --- |
+| Sign in as Alice, Bob, Agent A and Agent B | Independent server-created sessions, no impersonation by supplying an opaque principal ID. Human cookie vs agent bearer transport is enforced. |
+| List/select two same-named workspaces | Only the selected principal's memberships are visible; cross-workspace selection fails. |
+| Create and list the same project/key in each workspace | Both succeed independently. Cross-workspace direct issue/history/claim access is denied; an asserted actor field is rejected. |
+| Claim, renew, submit evidence, inspect it and independently approve | Agent A gets the private server-held claim; renewal advances its revision and an old request cannot submit. The worker cannot approve. Bob may inspect when shared as viewer but can only approve with a fresh member scope and exact submission revision. |
+| Revoke and re-grant Bob after selecting a workspace | The old selected session cannot list, reselect or approve, even after re-grant. Fresh sign-in and explicit workspace selection are required. |
+| Revoke and re-grant a worker with a held claim | The stale session cannot submit. A fresh session cannot use the old server-held claim; it must explicitly acquire a new generation at the current revision. |
+| Sign out | The removed fixture session no longer admits requests. |
+
+The fixture rejects a cookie mutation from a different origin and never
+returns a claim generation in issue or claim responses. Workspace scope and
+held claim objects are server-local; requests do not supply actor identity
+or construct a scope. This is intentionally a narrow contract test, not a
+production CSRF/session mechanism, registration/login lifecycle, network,
+browser, accessibility or UI-layout test. Real product integration must
+qualify those controls, and bind actual human accounts and agent keys before
+exposing any team-mode route.
+
+## Map actual Workboard commands without pretending to expose its full API
+
+The non-default `workspace_preview::compat` module accepts selected existing
+Workboard `Command` variants and returns explicitly named **projections**, not
+the full production `Issue`, `Submission`, `Review` or `Event` wire objects.
+It accepts an already verified workspace scope and retains private claim
+objects in-process. There is no product route, CLI command, login binding,
+production schema change or migration.
+
+| Actual command | Supported projection and intentional limits |
+| --- | --- |
+| `ProjectCreate` / `ProjectList` | Actual project key, name and description with an opaque workspace-local project ID; only the workspace owner creates projects. Member/viewer lists inherit workspace membership. |
+| `IssueCreate` | Explicit existing project, generated local issue key and Backlog revision 1. Persist actual supplied kind, title, description, acceptance criteria, labels, estimate, priority and metadata. Refuse unsupported references (assignee, parent, sprint, subtask). |
+| `IssueTransition` | Explicit Backlog → Ready for a catalogued project issue at the exact revision, no legacy token, arbitrary transition or Done. |
+| `IssueGet` | Exact scoped key, project, title, state, revision, opaque pilot ID and submission/review markers. Catalogued issues also expose their stored supplied fields; generic fixture rows do not fabricate those fields. Missing and foreign keys are unavailable; ambiguous keys inside one workspace are refused rather than guessed. No invented links, blockers or child lists. |
+| `IssueList` | Default small list and exact project/state filters, including Backlog for catalogued issues. All rows and total come from the verified workspace. Legacy priority ordering, text/search, advanced filters, pagination and other states are not mapped. Refuse over 100 matching items rather than claim full-list parity. |
+| `IssueClaim` | Explicit project and key only, 1–3600 second pilot lease (900 default). Exact observed issue revision is checked inside the domain write. No automatic selection or legacy lease token; the trusted adapter retains its private claim. |
+| `IssueSubmit` | Actual `Evidence` values convert to bounded pilot evidence. Exact expected issue revision and the adapter-held claim are mandatory; a supplied legacy lease token or artifact is refused rather than silently dropped. Stored submission readback returns ID, actor, revision, summary and evidence, not timestamps or a fabricated issue snapshot. |
+| `IssueReview` | Exact submission ID and expected revision, positive independent approval only. Real Workboard records approval while the issue remains InReview; the projection preserves that state and records `review_approved`. It does not mark Done or verify an external outcome. The stored review projection omits an unrecorded timestamp. |
+| `Events` | One exact scoped issue's ordered history, with actual action labels for the supported transitions. Pilot issue revisions are not legacy event IDs. Global history, cursor/paging and over 100 records are refused. |
+
+Unsupported commands do not fall back to the ordinary board. Project
+private membership, assignees, dependencies, artifact identity, legacy lease
+tokens, heartbeat/release, rejection/reopen, Done, search and full event
+cursors remain explicit integration work. Catalogued issues store actual
+kind, title, description, acceptance criteria, labels, estimate, priority
+(default Medium as in Workboard) and metadata without dropping supplied
+values. Creation validates titles, labels and estimate using the corresponding
+legacy constraints; the pilot additionally caps its encoded issue fields and
+project description at 256 KiB. Timestamp/snapshot fields and unsupported
+references are not invented. Distinct pilot actors have opaque principal IDs,
+not the ordinary agent names. All lookups start with the scoped repository;
+the domain rechecks membership and exact issue/lease revision in the mutation
+or detail read. Successful mutation responses reflect the committed decision,
+without a misleading post-commit read that might fail after revocation.
+
+The compatibility tests run a separate actual legacy Workboard `Store` in
+a disposable file using real registered fixture agents and the same command
+variants, then exercise the pilot. They compare overlapping key/project/title,
+real State, relative revision increments, submission summary/evidence,
+approved review note/outcome flag and action names. Absolute revision
+numbers, generated identifiers, actor mapping, time and full response shapes
+are intentionally not equated. Additional tests verify cross-workspace and
+ambiguous keys, stale member generations, stale claim/review revisions,
+unsupported fields, and exact readback after reopening the pilot. The
+existing feature test lane includes these tests.
+
+```sh
+cargo test --locked --features workspace-preview --lib workspace_preview::compat::tests
+```
+
+## Select explicit projects and create actual issue-shaped work
+
+Version 4 introduces a small catalog with opaque workspace-local project IDs,
+unique project keys within each workspace and a persistent per-project issue
+counter. The project scope is a private verified workspace membership and
+selected project, not a credential constructed from submitted IDs. A project
+owner in this fixture means the workspace owner; project-specific/private
+ACLs are not implemented. Members can create issues and move an actual
+Backlog issue to Ready, viewers can read only. Scope admission, exact project
+identity, counter increment, issue insertion, revision and history event
+are verified or written within one SQLite immediate transaction. Project and
+work item IDs are identifiers rather than authority. Direct project issue
+read/ready and list use the exact workspace/project predicates.
+
+Project keys match the real product's 1–16 uppercase ASCII letters.
+Two workspaces can contain the same key/name and independently generate
+RV-1, RV-2, etc. Invalid or unsupported requests cannot consume an
+issue key. Two independent connections racing project issue creation
+produce distinct committed keys. A duplicate project inside one workspace,
+wrong-project direct item ID, revoked or replaced selected scope, and
+unmapped assignee/parent/sprint/subtask reference are refused. An epic may
+be created and moved to Ready as in legacy Workboard, but cannot be claimed
+as actionable work. The existing claim/submission/approval lifecycle
+retains the exact catalogued fields and still uses verified workspace
+membership and issue revision.
+
+The older ready-item fixture API is deliberately not a shortcut into a
+catalogued project. Project creation refuses existing generic labels or
+generated-key namespaces; generic creation in a catalogued project or
+reserved issue-key prefix is refused. No automatic adoption or migration
+of v1–3 pilot files or production state occurs. Workspace members share
+catalogued projects; the separate real private-project authorization
+contract must be integrated before promising project-private access.
+
+The direct legacy side-by-side tests compare actual ProjectCreate/List,
+IssueCreate, Backlog→Ready, claim, evidence, exact review and issue-history
+action labels, real generated key/revision/state plus every supported
+supplied creation field, default priority, and reopened readback. They
+also exercise owner/member/viewer, same keys in two workspaces, concurrent
+counter allocation, rejected field references, explicit scope revocation
+and fresh selection. This remains an internal opt-in pilot. The original PostgreSQL v3 preview
+is retained on its separate draft stack. This convergence candidate combines
+both parent trees and implements the same composite project/issue FKs,
+workspace-local keys, scoped counter updates, Backlog/Ready and exact fields
+in the optional [PostgreSQL v4 storage fixture](workspace-postgres-rust.md).
+The existing actual legacy command comparison remains SQLite-only; the
+shared command adapter and production paths are separate work. No migration
+or public product backend is provided.
+
 ## Work still required before a user-facing mode
 
 - Replace pilot credential admission with actual server-side bindings of
@@ -152,10 +284,10 @@ requires expiry or explicit future recovery; it is not silently reconstituted.
   silently adopt an existing single-owner board or rewrite old data. Recovered
   backup state must invalidate pre-restore sessions/scopes; monotonic revisions
   within one database timeline do not prove validity across rollback/restore.
-- Only after the SQLite domain slice is qualified, introduce a PostgreSQL
-  implementation of the same repository/transaction tests. A shared
+- Independently qualify the separate optional PostgreSQL storage and
+  shared command/transaction integration before exposing it. A shared
   PostgreSQL server does not imply a common product schema or shared runtime
   credential. Keep Workboard, Skillstore, Forge, Gateway and other products
   separated by distinct databases or explicitly isolated namespaces/roles;
-  no direct cross-product SQL. The pilot has no PostgreSQL implementation
-  and proves neither distributed execution nor production multiuser support.
+  no direct cross-product SQL. The storage fixture does not prove
+  distributed execution or production multiuser support.

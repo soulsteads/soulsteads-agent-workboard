@@ -2,7 +2,7 @@
 
 **Internal fixture-only experiment, not a supported installation mode.** The
 normal Workboard binary still uses its existing SQLite database. This stack
-builds on [the v3 SQLite workspace pilot](workspace-pilot.md) and the
+combines [the v4 SQLite workspace pilot](workspace-pilot.md) from #175 with the separately qualified optional PostgreSQL/TLS stack through #177 and the
 [disposable PostgreSQL parity fixture](workspace-postgres-parity.md).
 
 ## What this slice implements
@@ -23,14 +23,29 @@ logical database marker, workspace, worker, membership generation, lease
 generation, exact issue revision and expiry. It is not an identity or a
 substitute for revalidating the current scope in every transaction.
 
-The v3 SQLite pilot has the same transitions and evidence limits; unlike its
-private lease type, the PostgreSQL prototype explicitly includes the store
-marker and worker membership generation in the in-process handle. A new
-connection to the same admitted store may use a current handle, but a
-separate store with an identical copied row set cannot. This is not the
-newer v4 project schema. Product recovery orchestration and integration
-remain separate; the fixture backup acceptance below is not a production
-backup utility or live migration.
+The v4 storage integration shares project/issue types, validation and row
+decoding between the two repositories. A selected project contains a private
+backend-specific verified workspace scope plus the exact project identity;
+selecting a project does not establish independent project ACLs. Owners may
+create projects, members may create items, and viewers may only inspect.
+Workspace-qualified project catalog keys, composite project/item foreign keys
+and atomic per-project issued counts preserve exact supplied issue fields and
+generate keys without counter loss on refused operations. Generic fixture
+rows cannot adopt or bypass catalogued project prefixes. Project issues begin
+in Backlog; a scoped exact-revision transition makes them Ready, then the prior
+claim/submission/independent approval lifecycle applies. Epic work is not
+claimable, Subtask is unsupported; references absent from the typed pilot are
+not inferred. Storage approval remains a recorded approval, not a production
+Done transition. The existing SQLite command projection remains SQLite-only;
+common command adapter parity is a separate next step.
+
+The PostgreSQL preview explicitly includes the store marker and worker
+membership generation in the private in-process lease. A new connection to
+the same admitted store may use a current handle, but a distinct store with
+identical copied rows cannot. The fixture format marker is v4 and refuses old
+markers; no migration is provided. Product recovery orchestration and
+integration remain separate, and the fixture backup below is not a
+production backup utility or live migration.
 
 Each operation verifies the expected database marker and current principal
 and membership revision. Read operations use repeatable-read snapshots. A
@@ -39,8 +54,11 @@ lock, rechecks authority, then changes the issue and history atomically.
 This must not inherit a Repeatable Read session default: the marker read
 precedes acquisition of the workspace lock, and its earlier snapshot could
 otherwise hide a membership revoke committed by the lock holder. The trusted fixture's membership
-changes use the same lock. The runtime role cannot edit membership, create
-schema objects, or access the unrelated sibling schema. This is application
+changes use the same lock. The runtime role cannot edit membership, create schema objects, or access
+the unrelated sibling schema. It may insert catalog and issue rows and update
+only the project issued counter and issue state/revision columns (not catalog
+keys, names or issue content). The approval and evidence tables remain
+append-only for that role. This is application
 workspace scoping, not PostgreSQL row-level security or a hostile database
 administrator boundary.
 
@@ -71,7 +89,10 @@ same-name items, revision CAS, expiry and replacement, renewal, invalid or
 oversized evidence, exact submission readback, independent approval, foreign
 scope and wrong-submission denial, and ordered history. It independently
 checks stale worker and reviewer membership generations against both engines.
-PostgreSQL-specific assertions exercise marker mismatch, a real held-lock
+The same typed v4 scenario additionally covers cross-workspace/project IDs,
+owner/member/viewer role distinctions, exact preserved fields, refused invalid
+fields without skipped generated keys, legacy prefix collision, Backlog to
+Ready, Epic refusal and review. PostgreSQL-specific assertions exercise marker mismatch, a real held-lock
 membership revoke even with a Repeatable Read session default, simultaneous
 claims from independent driver connections, immutable evidence/approval database
 privileges, retained readback after reconnect, and a separate disposable
@@ -90,9 +111,10 @@ private in the fixture directory; synthetic database credentials are passed
 only in private process environment, not command arguments or logs.
 
 Before opening a restored repository, the trusted fixture compares exact
-normalized table contents and effective database/schema/table ACLs against
+normalized table contents and effective database/schema/table/column ACLs against
 the original. It retains approved evidence, current and held issue states,
-lease rows, membership revisions, ordered history and sibling data. The
+lease rows, membership revisions, project rows and issued counters, exact
+issue fields, ordered history and sibling data. The
 same PostgreSQL cluster already owns the fixture roles; `pg_dump` does not
 provision global roles. The restore creates the database and its restricted
 connection grant explicitly. A separate deployment would have to provision
@@ -115,8 +137,8 @@ The SQLite reference closes its private repository, checks absence of
 recovery sidecars, copies the file to a fresh private directory, verifies
 identical bytes, reopens via the actual Rust repository, and obtains fresh
 scopes to read exact approved evidence/history and confirm held work stays
-held. New restored work does not change the original bytes. The v3 SQLite
-schema does not implement a logical-store marker; the PostgreSQL anti-replay
+held. New restored project work continues the expected project counter and
+does not change the original bytes. The v4 SQLite schema does not implement a logical-store marker; the PostgreSQL anti-replay
 origin guarantee is not claimed for SQLite copies.
 
 This is a controlled same-cluster logical restore proof, not a crash-consistent

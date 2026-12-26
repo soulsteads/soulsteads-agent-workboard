@@ -15,7 +15,7 @@ use std::{
 use uuid::Uuid;
 
 const APPLICATION_ID: i32 = 0x5742_5031; // WBP1, intentionally distinct from the board.
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 const SCHEMA: &str = "
 CREATE TABLE principals (
     id TEXT PRIMARY KEY NOT NULL,
@@ -76,11 +76,14 @@ opaque_id!(PrincipalId);
 opaque_id!(WorkspaceId);
 opaque_id!(ItemId);
 
+pub mod compat;
 mod domain;
+mod project;
 pub use domain::{
     SubmissionId, WorkApproval, WorkClaim, WorkEvent, WorkEvidence, WorkItem, WorkItemId,
     WorkState, WorkSubmission,
 };
+pub use project::{ProjectId, ProjectIssueFields, ProjectRecord, ProjectScope};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrincipalKind {
@@ -369,6 +372,7 @@ impl Repository {
         conn.pragma_update(None, "synchronous", "FULL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(project::PROJECT_SCHEMA)?;
         tx.execute_batch(domain::DOMAIN_SCHEMA)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", VERSION)?;
@@ -908,7 +912,7 @@ mod tests {
         fs::remove_file(path.with_file_name("workspace-pilot.sqlite3-journal")).unwrap();
         let db = Repository::create(&path).unwrap();
         drop(db);
-        for old in [1, 2] {
+        for old in [1, 2, 3] {
             let raw = Connection::open(&path).unwrap();
             raw.pragma_update(None, "user_version", old).unwrap();
             drop(raw);

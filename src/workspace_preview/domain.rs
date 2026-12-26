@@ -5,15 +5,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 opaque_id!(WorkItemId);
 opaque_id!(SubmissionId);
+impl WorkItemId {
+    pub(super) fn new_project_item() -> Self {
+        Self::new()
+    }
+}
 
 pub(super) const DOMAIN_SCHEMA: &str = "
 CREATE TABLE work_items (
  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
  id TEXT NOT NULL,
  project TEXT NOT NULL, issue_key TEXT NOT NULL, title TEXT NOT NULL,
- state TEXT NOT NULL CHECK(state IN ('ready','claimed','in_review','approved')),
+ state TEXT NOT NULL CHECK(state IN ('backlog','ready','claimed','in_review','approved')),
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>0),
- PRIMARY KEY(workspace_id,id), UNIQUE(workspace_id,project,issue_key)
+ project_id TEXT, issue_fields TEXT,
+ CHECK((project_id IS NULL AND issue_fields IS NULL AND state!='backlog') OR
+       (project_id IS NOT NULL AND issue_fields IS NOT NULL)),
+ PRIMARY KEY(workspace_id,id), UNIQUE(workspace_id,project,issue_key),
+ FOREIGN KEY(workspace_id,project_id,project) REFERENCES project_catalog(workspace_id,id,project_key)
 );
 CREATE TABLE work_claims (
  workspace_id TEXT NOT NULL, item_id TEXT NOT NULL,
@@ -43,7 +52,7 @@ CREATE TABLE work_approvals (
 CREATE TABLE work_history (
  workspace_id TEXT NOT NULL, item_id TEXT NOT NULL, revision INTEGER NOT NULL,
  principal_id TEXT NOT NULL, membership_revision INTEGER NOT NULL,
- event TEXT NOT NULL CHECK(event IN ('created','claimed','renewed','submitted','approved')),
+ event TEXT NOT NULL CHECK(event IN ('created','ready','claimed','renewed','submitted','approved')),
  PRIMARY KEY(workspace_id,item_id,revision),
  FOREIGN KEY(workspace_id,item_id) REFERENCES work_items(workspace_id,id),
  FOREIGN KEY(workspace_id,principal_id) REFERENCES memberships(workspace_id,principal_id)
@@ -52,6 +61,7 @@ CREATE TABLE work_history (
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkState {
+    Backlog,
     Ready,
     Claimed,
     InReview,
@@ -61,6 +71,7 @@ pub enum WorkState {
 impl WorkState {
     fn parse(value: &str) -> Result<Self, Error> {
         match value {
+            "backlog" => Ok(Self::Backlog),
             "ready" => Ok(Self::Ready),
             "claimed" => Ok(Self::Claimed),
             "in_review" => Ok(Self::InReview),
@@ -70,7 +81,7 @@ impl WorkState {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct WorkItem {
     pub id: WorkItemId,
     pub project: String,
@@ -79,6 +90,8 @@ pub struct WorkItem {
     pub state: WorkState,
     pub revision: i64,
     pub submission: Option<SubmissionId>,
+    pub project_id: Option<ProjectId>,
+    pub fields: Option<ProjectIssueFields>,
 }
 
 /// Opaque internal lease proof. The generation is kept private, never returned
@@ -135,10 +148,29 @@ pub struct WorkEvent {
     pub event: String,
 }
 
-type ItemRow = (String, String, String, String, String, i64, Option<String>);
+pub(super) type ItemRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
-fn item_from_row(row: ItemRow) -> Result<WorkItem, Error> {
-    let (id, project, key, title, state, revision, submission) = row;
+pub(super) fn item_from_row(row: ItemRow) -> Result<WorkItem, Error> {
+    let (id, project, key, title, state, revision, submission, project_id, fields) = row;
+    let project_id = project_id
+        .map(|id| ProjectId::parse(&id).map_err(|_| Error::InvalidStore))
+        .transpose()?;
+    let fields = fields
+        .map(|encoded| serde_json::from_str(&encoded).map_err(|_| Error::InvalidStore))
+        .transpose()?;
+    if project_id.is_some() != fields.is_some() {
+        return Err(Error::InvalidStore);
+    }
     Ok(WorkItem {
         id: WorkItemId::parse(&id).map_err(|_| Error::InvalidStore)?,
         project,
@@ -149,31 +181,73 @@ fn item_from_row(row: ItemRow) -> Result<WorkItem, Error> {
         submission: submission
             .map(|id| SubmissionId::parse(&id).map_err(|_| Error::InvalidStore))
             .transpose()?,
+        project_id,
+        fields,
     })
 }
 
-fn item_row(tx: &Connection, workspace: WorkspaceId, item: WorkItemId) -> Result<WorkItem, Error> {
-    let row = tx
-        .query_row(
-            "SELECT i.id,i.project,i.issue_key,i.title,i.state,i.revision,s.id FROM work_items i
+fn item_sql_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    ))
+}
+
+pub(super) fn item_row(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    item: WorkItemId,
+) -> Result<WorkItem, Error> {
+    constrained_item_row(tx, workspace, item, None)
+}
+
+pub(super) fn project_item_row(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    item: WorkItemId,
+    project: ProjectId,
+) -> Result<WorkItem, Error> {
+    constrained_item_row(tx, workspace, item, Some(project))
+}
+
+fn constrained_item_row(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    item: WorkItemId,
+    project: Option<ProjectId>,
+) -> Result<WorkItem, Error> {
+    let row = tx.query_row(
+        "SELECT i.id,i.project,i.issue_key,i.title,i.state,i.revision,s.id,i.project_id,i.issue_fields FROM work_items i
          LEFT JOIN work_submissions s ON s.workspace_id=i.workspace_id AND s.item_id=i.id
-         WHERE i.workspace_id=?1 AND i.id=?2",
-            params![workspace.as_text(), item.as_text()],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or(Error::Unavailable)?;
+         WHERE i.workspace_id=?1 AND i.id=?2 AND (?3 IS NULL OR i.project_id=?3)",
+        params![workspace.as_text(),item.as_text(),project.map(ProjectId::as_text)], item_sql_row,
+    ).optional()?.ok_or(Error::Unavailable)?;
     item_from_row(row)
+}
+
+pub(super) fn list_rows(
+    tx: &Connection,
+    workspace: WorkspaceId,
+    project: Option<ProjectId>,
+) -> Result<Vec<WorkItem>, Error> {
+    let rows = {
+        let mut stmt=tx.prepare("SELECT i.id,i.project,i.issue_key,i.title,i.state,i.revision,s.id,i.project_id,i.issue_fields FROM work_items i
+            LEFT JOIN work_submissions s ON s.workspace_id=i.workspace_id AND s.item_id=i.id
+            WHERE i.workspace_id=?1 AND (?2 IS NULL OR i.project_id=?2) ORDER BY i.id")?;
+        stmt.query_map(
+            params![workspace.as_text(), project.map(ProjectId::as_text)],
+            item_sql_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    rows.into_iter().map(item_from_row).collect()
 }
 
 fn exact_revision(current: &WorkItem, expected: i64) -> Result<(), Error> {
@@ -184,7 +258,7 @@ fn exact_revision(current: &WorkItem, expected: i64) -> Result<(), Error> {
     }
 }
 
-fn advance(
+pub(super) fn advance(
     tx: &Connection,
     scope: &WorkspaceScope,
     item: WorkItemId,
@@ -204,7 +278,7 @@ fn advance(
     Ok(next)
 }
 
-fn append_event(
+pub(super) fn append_event(
     tx: &Connection,
     scope: &WorkspaceScope,
     item: WorkItemId,
@@ -301,6 +375,15 @@ impl Repository {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         authorize(&tx, scope, Action::Write)?;
         let (project, key, title) = (value(project)?, value(key)?, value(title)?);
+        let catalogued: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_catalog WHERE workspace_id=?1
+              AND (project_key=?2 OR substr(?3,1,length(project_key)+1)=project_key||'-'))",
+            params![scope.workspace.as_text(), project, key],
+            |r| r.get(0),
+        )?;
+        if catalogued {
+            return Err(Error::Unavailable);
+        }
         let id = WorkItemId::new();
         let inserted=tx.execute(
             "INSERT INTO work_items(workspace_id,id,project,issue_key,title,state,revision)
@@ -330,27 +413,7 @@ impl Repository {
     pub fn list_work_items(&mut self, scope: &WorkspaceScope) -> Result<Vec<WorkItem>, Error> {
         let tx = self.conn.transaction()?;
         authorize(&tx, scope, Action::Read)?;
-        let rows = {
-            let mut stmt=tx.prepare("SELECT i.id,i.project,i.issue_key,i.title,i.state,i.revision,s.id FROM work_items i
-                 LEFT JOIN work_submissions s ON s.workspace_id=i.workspace_id AND s.item_id=i.id
-                 WHERE i.workspace_id=?1 ORDER BY i.id")?;
-            stmt.query_map([scope.workspace.as_text()], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-        };
-        let items = rows
-            .into_iter()
-            .map(item_from_row)
-            .collect::<Result<Vec<_>, _>>()?;
+        let items = list_rows(&tx, scope.workspace, None)?;
         tx.commit()?;
         Ok(items)
     }
@@ -388,6 +451,13 @@ impl Repository {
         let expires_at = expiry(at, seconds)?;
         let current = item_row(&tx, scope.workspace, item)?;
         exact_revision(&current, expected_revision)?;
+        if current
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.kind == crate::model::IssueKind::Epic)
+        {
+            return Err(Error::Unavailable);
+        }
         match current.state {
             WorkState::Ready => {}
             WorkState::Claimed => {

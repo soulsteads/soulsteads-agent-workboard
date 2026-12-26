@@ -36,7 +36,7 @@ def main():
         instance = str(uuid.uuid4())
         fixture.sql(ADMIN, f'ALTER SCHEMA {SCHEMA} RENAME TO workboard_pg_preview;'
                     'CREATE TABLE workboard_pg_preview.preview_identity(singleton bigint PRIMARY KEY CHECK(singleton=1), application text NOT NULL, version bigint NOT NULL, instance text NOT NULL);'
-                    f"INSERT INTO workboard_pg_preview.preview_identity VALUES(1,'workboard-pg-preview',1,'{instance}');"
+                    f"INSERT INTO workboard_pg_preview.preview_identity VALUES(1,'workboard-pg-preview',4,'{instance}');"
                     f'GRANT SELECT ON workboard_pg_preview.preview_identity TO {RUNTIME};')
         # Synthetic credentials pass only via a private child stdin pipe. The
         # child never receives a DSN or arbitrary host and checks cluster ID.
