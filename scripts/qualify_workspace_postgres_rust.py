@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the actual Rust workspace preview against a fresh disposable cluster."""
+"""Run the actual Rust workspace preview and backup proof in a fresh cluster."""
 import argparse
 import json
 import os
@@ -41,7 +41,7 @@ def main():
         # Synthetic credentials pass only via a private child stdin pipe. The
         # child never receives a DSN or arbitrary host and checks cluster ID.
         result = subprocess.run([str(binary), '--exact', 'workspace_preview::postgres_preview::tests::real_sqlite_and_postgres', '--ignored', '--nocapture'],
-                                input=json.dumps({'port': fixture.port, 'root': str(directory), 'instance': instance, 'admin': fixture.passwords[ADMIN], 'runtime': fixture.passwords[RUNTIME]}),
+                                input=json.dumps({'port': fixture.port, 'root': str(directory), 'bin_dir': str(bin_dir), 'instance': instance, 'admin': fixture.passwords[ADMIN], 'runtime': fixture.passwords[RUNTIME]}),
                                 text=True, capture_output=True, env=fixture.env, timeout=120)
         if result.returncode != 0 or '1 passed; 0 failed' not in result.stdout:
             raise RuntimeError('actual Rust method fixture failed; raw child output withheld')

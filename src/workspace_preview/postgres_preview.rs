@@ -532,6 +532,7 @@ mod tests {
     struct Fixture {
         port: u16,
         root: std::path::PathBuf,
+        bin_dir: std::path::PathBuf,
         instance: String,
         admin: String,
         runtime: String,
@@ -542,7 +543,7 @@ mod tests {
     fn client_database(f: &Fixture, role: &str, password: &str, database: &str) -> Client {
         assert!(matches!(
             database,
-            "postgres" | "workboard_contract" | "workboard_other"
+            "postgres" | "workboard_contract" | "workboard_other" | "workboard_restored"
         ));
         assert!(password.len() == 48 && password.bytes().all(|v| v.is_ascii_hexdigit()));
         Config::new()
@@ -778,6 +779,112 @@ mod tests {
         assert_eq!(tx.execute("UPDATE memberships SET active=$1,revision=revision+1 WHERE workspace_id=$2 AND principal_id=$3", &[&active,&workspace.as_text(),&principal.as_text()]).map_err(|_|Error::Storage).unwrap(),1);
         tx.commit().map_err(|_| Error::Storage).unwrap();
     }
+    // Exact fixture row sets and normalized ACLs, never printed or returned
+    // outside this private synthetic test. Role identities preexist in this
+    // single cluster; global role provisioning is not a restore operation.
+    fn snapshot(client: &mut Client) -> Vec<String> {
+        let mut rows = Vec::new();
+        for table in [
+            "workboard_pg_preview.principals",
+            "workboard_pg_preview.workspaces",
+            "workboard_pg_preview.memberships",
+            "workboard_pg_preview.items",
+            "workboard_pg_preview.work_items",
+            "workboard_pg_preview.work_claims",
+            "workboard_pg_preview.work_submissions",
+            "workboard_pg_preview.work_approvals",
+            "workboard_pg_preview.work_history",
+            "sibling_fixture.private_item",
+        ] {
+            let sql = format!(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text COLLATE \"C\"), '[]'::jsonb)::text FROM {table} t"
+            );
+            rows.push(
+                client
+                    .query_one(&sql, &[])
+                    .map_err(|_| Error::Storage)
+                    .unwrap()
+                    .get(0),
+            );
+        }
+        for sql in [
+            "SELECT to_jsonb(g)::text FROM (SELECT n.nspname,c.relname,a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a WHERE n.nspname IN ('workboard_pg_preview','sibling_fixture') AND c.relkind='r' ORDER BY 1,2,3,4,5,6) g",
+            "SELECT to_jsonb(g)::text FROM (SELECT n.nspname,a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_namespace n CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a WHERE n.nspname IN ('workboard_pg_preview','sibling_fixture') ORDER BY 1,2,3,4,5) g",
+            "SELECT to_jsonb(g)::text FROM (SELECT a.grantor::text,a.grantee::text,a.privilege_type,a.is_grantable FROM pg_catalog.pg_database d CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(d.datacl,pg_catalog.acldefault('d',d.datdba))) a WHERE d.datname=current_database() ORDER BY 1,2,3,4) g",
+        ] {
+            let mut grants: Vec<String> = client
+                .query(sql, &[])
+                .map_err(|_| Error::Storage)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.get(0))
+                .collect();
+            grants.sort_unstable();
+            rows.extend(grants);
+        }
+        rows
+    }
+    fn check_restricted(client: &mut Client) {
+        assert!(client.query_one("SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication FROM pg_catalog.pg_roles WHERE rolname=current_user",&[]).map_err(|_|Error::Storage).unwrap().get::<_,bool>(0));
+        assert!(client.query_one("SELECT has_database_privilege(current_user,current_database(),'CONNECT') AND NOT has_database_privilege(current_user,current_database(),'CREATE') AND NOT has_database_privilege(current_user,current_database(),'TEMP') AND NOT has_schema_privilege(current_user,'workboard_pg_preview','CREATE')",&[]).map_err(|_|Error::Storage).unwrap().get::<_,bool>(0));
+        for sql in [
+            "SELECT * FROM sibling_fixture.private_item",
+            "DELETE FROM sibling_fixture.private_item",
+            "UPDATE workboard_pg_preview.memberships SET active=1",
+            "DELETE FROM workboard_pg_preview.work_history",
+            "UPDATE workboard_pg_preview.work_submissions SET summary='changed'",
+            "DELETE FROM workboard_pg_preview.work_submissions",
+            "UPDATE workboard_pg_preview.work_approvals SET note='changed'",
+            "DELETE FROM workboard_pg_preview.work_approvals",
+        ] {
+            let err = client
+                .execute(sql, &[])
+                .expect_err("restored restricted role must deny fixture operation");
+            assert_eq!(
+                err.code(),
+                Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+            );
+        }
+    }
+    fn backup_tool(f: &Fixture, restore: bool, archive: &Path) {
+        assert_eq!(f.bin_dir.canonicalize().unwrap(), f.bin_dir);
+        assert_eq!(archive, f.root.join("rust-preview.dump"));
+        let binary = f
+            .bin_dir
+            .join(if restore { "pg_restore" } else { "pg_dump" });
+        assert!(binary.is_file());
+        let mut command = std::process::Command::new(binary);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &f.root)
+            .env("LANG", "C")
+            .env("LC_ALL", "C")
+            .env("PGCONNECT_TIMEOUT", "5")
+            .env("PGPASSWORD", &f.admin)
+            .args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &f.port.to_string(),
+                "--username",
+                "fixture_admin",
+                "--no-password",
+                "--dbname",
+                if restore {
+                    "workboard_restored"
+                } else {
+                    "workboard_contract"
+                },
+            ]);
+        if restore {
+            command.arg("--exit-on-error").arg(archive);
+        } else {
+            command.args(["--format=custom", "--file"]).arg(archive);
+        }
+        let output = command.output().map_err(|_| Error::Storage).unwrap();
+        assert!(output.status.success(), "disposable backup tool refused");
+    }
     // Deliberately change the writer session default to Repeatable Read.
     // Actual lock wait proves the write starts before the trusted host revoke
     // commits. A current-membership refusal, not incidental SQL failure,
@@ -955,7 +1062,8 @@ mod tests {
         let sr = sqlite.authenticate(actors[4].1.expose_secret()).unwrap();
         let reviewer = sqlite.select_scope(&sr, wa).unwrap();
         let _ = scenario!(sqlite, a, b, worker, viewer);
-        let _ = review_scenario!(sqlite, a, b, worker, viewer, reviewer);
+        let (sqlite_approved, sqlite_submission) =
+            review_scenario!(sqlite, a, b, worker, viewer, reviewer);
         // Actual expiry, not a fabricated caller clock.
         let expiry_item = sqlite
             .create_work_item(&a, "project", "EXPIRED-1", "same")
@@ -1022,6 +1130,93 @@ mod tests {
             WorkState::InReview
         );
         assert_eq!(sqlite.work_history(&a, held).unwrap().len(), 3);
+        // Closed-file SQLite reference backup; no live file copy or sidecar.
+        let sqlite_held = held;
+        let sqlite_held_submission = submission;
+        let approved_before = sqlite
+            .read_work_approval(&a, sqlite_approved, sqlite_submission)
+            .unwrap();
+        let evidence_before = sqlite
+            .read_work_submission(&a, sqlite_approved, sqlite_submission)
+            .unwrap();
+        let history_before = sqlite.work_history(&a, sqlite_approved).unwrap();
+        drop(sqlite);
+        let original_path = f.root.join("workspace-pilot.sqlite3");
+        for suffix in ["-journal", "-wal", "-shm"] {
+            assert!(
+                !f.root
+                    .join(format!("workspace-pilot.sqlite3{suffix}"))
+                    .exists()
+            );
+        }
+        let original_bytes = fs::read(&original_path).unwrap();
+        let restored_dir = f.root.join("sqlite-restored");
+        fs::create_dir(&restored_dir).unwrap();
+        let restored_path = restored_dir.join("workspace-pilot.sqlite3");
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&restored_path)
+            .unwrap();
+        fs::copy(&original_path, &restored_path).unwrap();
+        assert!(fs::read(&restored_path).unwrap() == original_bytes);
+        let mut sqlite_restored = Repository::open(&restored_path).unwrap();
+        let ra = sqlite_restored
+            .authenticate(actors[0].1.expose_secret())
+            .unwrap();
+        let restored_a = sqlite_restored.select_scope(&ra, wa).unwrap();
+        let rr = sqlite_restored
+            .authenticate(actors[4].1.expose_secret())
+            .unwrap();
+        let restored_reviewer = sqlite_restored.select_scope(&rr, wa).unwrap();
+        assert_eq!(
+            sqlite_restored
+                .read_work_approval(&restored_a, sqlite_approved, sqlite_submission)
+                .unwrap(),
+            approved_before
+        );
+        assert_eq!(
+            sqlite_restored
+                .read_work_submission(&restored_a, sqlite_approved, sqlite_submission)
+                .unwrap(),
+            evidence_before
+        );
+        assert_eq!(
+            sqlite_restored
+                .work_history(&restored_a, sqlite_approved)
+                .unwrap(),
+            history_before
+        );
+        assert!(matches!(
+            sqlite_restored.approve_work(
+                &restored_reviewer,
+                sqlite_held,
+                sqlite_held_submission,
+                3,
+                "no replay"
+            ),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            sqlite_restored
+                .read_work_item(&restored_a, sqlite_held)
+                .unwrap()
+                .state,
+            WorkState::InReview
+        );
+        let positive = sqlite_restored
+            .create_work_item(&restored_a, "project", "RESTORED-POSITIVE", "same")
+            .unwrap();
+        assert_eq!(
+            sqlite_restored
+                .read_work_item(&restored_a, positive)
+                .unwrap()
+                .state,
+            WorkState::Ready
+        );
+        drop(sqlite_restored);
+        assert!(fs::read(&original_path).unwrap() == original_bytes);
         assert!(matches!(
             PgRepository::new(client(&f, "workboard_runtime", &f.runtime), Uuid::new_v4()),
             Err(Error::InvalidStore)
@@ -1217,7 +1412,7 @@ mod tests {
                 .revision,
             5
         );
-        let renewed = reopened.renew_work_claim(&fresh, &active, 120).unwrap();
+        let renewed = reopened.renew_work_claim(&fresh, &active, 600).unwrap();
         assert_eq!(renewed.revision(), 4);
         assert!(matches!(
             reopened.renew_work_claim(&fresh, &active, 120),
@@ -1262,6 +1457,178 @@ mod tests {
         ));
         assert_eq!(other.read_work_item(&other_scope, id).unwrap().revision, 4);
         assert_eq!(other.work_history(&other_scope, id).unwrap().len(), 4);
+        drop(other);
+        drop(other_control);
+        // Workers quiescent. Actual custom dump and restore into another
+        // fresh logical database rather than a template copy.
+        let mut source = client(&f, "fixture_admin", &f.admin);
+        let before = snapshot(&mut source);
+        let source_marker: String = source
+            .query_one(
+                "SELECT instance FROM workboard_pg_preview.preview_identity WHERE singleton=1",
+                &[],
+            )
+            .map_err(|_| Error::Storage)
+            .unwrap()
+            .get(0);
+        assert_eq!(source_marker, instance.to_string());
+        drop(source);
+        let archive = f.root.join("rust-preview.dump");
+        assert!(!archive.exists());
+        backup_tool(&f, false, &archive);
+        private_file(&archive).unwrap();
+        assert!(fs::metadata(&archive).unwrap().len() > 0);
+        root.batch_execute("CREATE DATABASE workboard_restored")
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        root.batch_execute("REVOKE ALL ON DATABASE workboard_restored FROM PUBLIC; GRANT CONNECT ON DATABASE workboard_restored TO workboard_runtime").map_err(|_|Error::Storage).unwrap();
+        backup_tool(&f, true, &archive);
+        let mut restored_control =
+            client_database(&f, "fixture_admin", &f.admin, "workboard_restored");
+        assert!(
+            snapshot(&mut restored_control) == before,
+            "logical restore row/ACL snapshot mismatch"
+        );
+        assert_eq!(
+            restored_control
+                .query_one(
+                    "SELECT instance FROM workboard_pg_preview.preview_identity WHERE singleton=1",
+                    &[]
+                )
+                .map_err(|_| Error::Storage)
+                .unwrap()
+                .get::<_, String>(0),
+            source_marker
+        );
+        // Trusted fixture ownership, no runtime client active. Rotate the
+        // restored logical origin before opening any typed repository.
+        let restored_instance = Uuid::new_v4();
+        assert_eq!(restored_control.execute("UPDATE workboard_pg_preview.preview_identity SET instance=$1 WHERE singleton=1", &[&restored_instance.to_string()]).map_err(|_|Error::Storage).unwrap(),1);
+        assert!(
+            snapshot(&mut restored_control) == before,
+            "marker rotation changed restored rows/ACLs"
+        );
+        let mut restored_runtime =
+            client_database(&f, "workboard_runtime", &f.runtime, "workboard_restored");
+        check_restricted(&mut restored_runtime);
+        assert!(matches!(
+            PgRepository::new(
+                client_database(&f, "workboard_runtime", &f.runtime, "workboard_restored"),
+                instance
+            ),
+            Err(Error::InvalidStore)
+        ));
+        let mut restored = PgRepository::new(restored_runtime, restored_instance).unwrap();
+        let restored_owner = restored.authenticate(actors[0].1.expose_secret()).unwrap();
+        let owner_scope = restored.select_scope(&restored_owner, wa).unwrap();
+        let restored_worker = restored.authenticate(actors[2].1.expose_secret()).unwrap();
+        let worker_scope = restored.select_scope(&restored_worker, wa).unwrap();
+        let restored_reviewer = restored.authenticate(actors[4].1.expose_secret()).unwrap();
+        let reviewer_scope = restored.select_scope(&restored_reviewer, wa).unwrap();
+        assert!(matches!(
+            restored.select_scope(&pw, wa),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.read_work_item(&fresh, id),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.renew_work_claim(&worker_scope, &renewed, 120),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.submit_work(&worker_scope, &renewed, "no replay", &evidence()),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.approve_work(&reviewer, approved, approved_submission, 4, "old receipt"),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.approve_work(
+                &reviewer_scope,
+                approved,
+                approved_submission,
+                4,
+                "old receipt"
+            ),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.approve_work(&reviewer_scope, held, held_submission, 3, "held"),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            restored.claim_work_item(&worker_scope, id, 4, 120),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            restored.read_work_item(&owner_scope, id).unwrap().state,
+            WorkState::Claimed
+        );
+        assert_eq!(
+            restored.read_work_item(&owner_scope, held).unwrap().state,
+            WorkState::InReview
+        );
+        assert_eq!(
+            restored
+                .read_work_approval(&owner_scope, approved, approved_submission)
+                .unwrap()
+                .revision,
+            5
+        );
+        assert_eq!(
+            restored
+                .read_work_submission(&owner_scope, approved, approved_submission)
+                .unwrap()
+                .evidence,
+            evidence()
+        );
+        assert_eq!(
+            restored.work_history(&owner_scope, approved).unwrap().len(),
+            5
+        );
+        assert!(
+            snapshot(&mut restored_control) == before,
+            "read or refusal changed restored rows"
+        );
+        let positive = restored
+            .create_work_item(&owner_scope, "project", "RESTORED-POSITIVE", "same")
+            .unwrap();
+        assert_eq!(
+            restored
+                .claim_work_item(&worker_scope, positive, 1, 120)
+                .unwrap()
+                .revision(),
+            2
+        );
+        assert_eq!(
+            restored.work_history(&owner_scope, positive).unwrap().len(),
+            2
+        );
+        drop(restored);
+        drop(restored_control);
+        let mut source = client(&f, "fixture_admin", &f.admin);
+        assert!(
+            snapshot(&mut source) == before,
+            "restore mutated original database"
+        );
+        assert_eq!(
+            source
+                .query_one(
+                    "SELECT instance FROM workboard_pg_preview.preview_identity WHERE singleton=1",
+                    &[]
+                )
+                .map_err(|_| Error::Storage)
+                .unwrap()
+                .get::<_, String>(0),
+            source_marker
+        );
+        drop(source);
+        println!(
+            "PASS: actual pg_dump/pg_restore rows, ACLs, fresh origin, held state and original database; closed SQLite file restore"
+        );
         held_lock_revocation(&f, instance, wa, actors[4].0, reviewer);
     }
 }

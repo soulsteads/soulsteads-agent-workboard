@@ -28,8 +28,9 @@ private lease type, the PostgreSQL prototype explicitly includes the store
 marker and worker membership generation in the in-process handle. A new
 connection to the same admitted store may use a current handle, but a
 separate store with an identical copied row set cannot. This is not the
-newer v4 project schema. Actual Rust backup/recovery and product integration
-remain separate; their Python reference coverage is not product proof.
+newer v4 project schema. Product recovery orchestration and integration
+remain separate; the fixture backup acceptance below is not a production
+backup utility or live migration.
 
 Each operation verifies the expected database marker and current principal
 and membership revision. Read operations use repeatable-read snapshots. A
@@ -75,9 +76,55 @@ membership revoke even with a Repeatable Read session default, simultaneous
 claims from independent driver connections, immutable evidence/approval database
 privileges, retained readback after reconnect, and a separate disposable
 logical database cloned within the same private cluster with identical rows
-but a fresh marker (foreign lease and scope must be denied). No original
+but a fresh marker (foreign lease and scope must be denied). No preexisting
 or production database is cloned. Ordinary test runs ignore this explicit
 cluster test.
+
+## Disposable backup and restore acceptance
+
+The same actual Rust method test quiesces its synthetic worker connections,
+uses the matching `pg_dump --format=custom` and `pg_restore --exit-on-error`
+executables, and restores into a newly created logical database in the
+private cluster. It never accepts or contacts a live database. The dump is
+private in the fixture directory; synthetic database credentials are passed
+only in private process environment, not command arguments or logs.
+
+Before opening a restored repository, the trusted fixture compares exact
+normalized table contents and effective database/schema/table ACLs against
+the original. It retains approved evidence, current and held issue states,
+lease rows, membership revisions, ordered history and sibling data. The
+same PostgreSQL cluster already owns the fixture roles; `pg_dump` does not
+provision global roles. The restore creates the database and its restricted
+connection grant explicitly. A separate deployment would have to provision
+and review equivalent roles before restoring.
+
+While the restored logical database is exclusively fixture-owned and has
+no typed runtime connections, the fixture rotates its copied store marker.
+A new repository with the old marker, old authenticated principal, old scope
+or old lease proof must refuse; a public submission ID is not authority to
+approve an old decision. Fresh authentication and selection allow scoped
+readback and explicit new work, but the previously approved decision cannot
+be replayed, the stale-worker submission stays held, and a still-current
+restored lease is retained rather than automatically resumed or guessed.
+Read/refusal paths leave the exact restored snapshot unchanged; positive new
+work affects only the restored database. The original marker and full row/ACL
+snapshot remain unchanged throughout the restore test. The preexisting
+held-lock revocation regression then runs separately.
+
+The SQLite reference closes its private repository, checks absence of
+recovery sidecars, copies the file to a fresh private directory, verifies
+identical bytes, reopens via the actual Rust repository, and obtains fresh
+scopes to read exact approved evidence/history and confirm held work stays
+held. New restored work does not change the original bytes. The v3 SQLite
+schema does not implement a logical-store marker; the PostgreSQL anti-replay
+origin guarantee is not claimed for SQLite copies.
+
+This is a controlled same-cluster logical restore proof, not a crash-consistent
+live backup, cross-cluster credential migration, process recovery engine,
+scheduler or supported product restoration command. A real restore procedure
+needs independent host admission, exclusive/quiesced ownership, global role
+provisioning, backup authenticity and retention, verified TLS and a separate
+operator decision on unresolved work.
 
 ## Dependency and release boundary
 
@@ -109,3 +156,28 @@ at recorded upstream revision [`3f7d6ad9`](https://github.com/ardaku/wasite/tree
 No optional feature package is shipped. Resolve exact Apple notices and
 license requirements, native platform tests and packaging before distributing
 this feature; do not waive that gate.
+
+
+## Next: verified TLS qualification (not implemented)
+
+The current `NoTls` connection is fixture-local only. The next separate
+candidate should use the official rust-postgres `postgres-native-tls` adapter
+with an explicit approved certificate authority and hostname, `SslMode::Require`,
+no plaintext fallback, no default trust roots, and channel-binding-required
+SCRAM where qualified. Exact candidate archives `postgres-native-tls 0.5.3`
+and `native-tls 0.2.18` were retrieved from the official registry and matched
+index checksums `fef4de47bb81477e0c3deaf153a1b10ae176484713ff1640969f4cb96b653ebc`
+and `465500e14ea162429d264d44189adc38b199b62b1c21eea9f69e4b73cb03bbf2`;
+both contain MIT/Apache-2.0 texts. The adapter forwards TLS server-end-point
+channel binding; the native TLS builder exposes explicit trust-root selection.
+These packages are not added by this draft. Their complete optional
+transitive license/packaging and platform-specific trust behavior need
+qualification before distribution.
+
+In a disposable PostgreSQL TLS-only fixture use a generated private CA and
+leaf certificate with an explicit synthetic DNS SAN, fixed loopback address,
+SCRAM and no public listener. Qualify current typed reads/writes only after
+verified TLS and actual channel binding, then independently refuse a wrong
+CA, wrong hostname, expired certificate and plaintext attempt without
+admitting any repository operation. Do not reuse system/user trust stores,
+real keys, production DSNs, or disable certificate/hostname verification.
