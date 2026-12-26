@@ -22,9 +22,11 @@ soulsteads-workboard run '{"op":"issue_claim","project":"AG","lease_seconds":900
 
 `soulsteads-workboard run` also accepts JSON from stdin or `-`. `soulsteads-workboard schema` prints the
 complete command schema without opening a database. Unknown fields are rejected.
-CLI flags override environment settings; the default database is
-`workboard.sqlite3` in the current directory and the default unkeyed actor is
-`agent`.
+CLI flags override environment settings. Source builds with the new layout
+default to `~/.soulsteads/workboard/workboard.sqlite3` (system-service
+installation defaults to `/var/lib/soulsteads/workboard/workboard.sqlite3`).
+Use an explicit path for older published binaries. The default unkeyed actor
+is `agent`.
 
 ### MCP
 

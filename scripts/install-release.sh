@@ -60,7 +60,7 @@ base="https://github.com/soulsteads/$repo"
 url="$base/releases/download/$tag/$asset"
 setup="$base/blob/$tag/docs/native-releases.md"
 [[ ${HOME:-} == /* ]] || die 'HOME must be an absolute path.'
-bin_dir=${SOULSTEADS_BIN_DIR:-$HOME/.local/bin}
+bin_dir=${SOULSTEADS_BIN_DIR:-$HOME/.soulsteads/bin}
 bin_dir=${bin_dir%/}
 [[ $bin_dir == /* && $bin_dir != / ]] || die 'SOULSTEADS_BIN_DIR must be an absolute user-owned directory, not /.'
 

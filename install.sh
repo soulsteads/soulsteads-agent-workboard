@@ -23,8 +23,9 @@ HELP
 }
 
 binary=${WORKBOARD_BIN:-soulsteads-workboard}
-default_db=${XDG_DATA_HOME:-${HOME:?Set HOME or XDG_DATA_HOME}/.local/share}/soulsteads-workboard/workboard.sqlite3
-database=$default_db
+[[ ${HOME:-} == /* ]] || { printf '%s\n' 'HOME must be an absolute path.' >&2; exit 2; }
+default_db=$HOME/.soulsteads/workboard/workboard.sqlite3
+database=${WORKBOARD_DB:-$default_db}
 mode=plan
 while (( $# )); do
     case $1 in
@@ -60,9 +61,11 @@ archive_name=soulsteads-agent-workboard-linux-x86_64
 archive_url="https://github.com/soulsteads/soulsteads-agent-workboard/releases/download/v0.4.0/$archive_name.tar.gz"
 download_dir=
 setup_dir=
+bin_stage=
 cleanup() {
     [[ -z $download_dir ]] || rm -rf -- "$download_dir"
     [[ -z $setup_dir ]] || rm -rf -- "$setup_dir"
+    [[ -z $bin_stage ]] || rm -rf -- "$bin_stage"
 }
 trap cleanup EXIT
 
@@ -73,7 +76,7 @@ same_digest() {
 }
 
 download_release() {
-    local cache archive machine glibc major minor command
+    local cache archive machine glibc major minor command bin
     machine=$(uname -sm)
     glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
     if [[ $machine != "Linux x86_64" || ! $glibc =~ ^glibc\ ([0-9]+)\.([0-9]+)$ ]]; then
@@ -85,7 +88,7 @@ download_release() {
         printf '%s\n' 'The prebuilt Workboard package needs glibc 2.34+.' >&2
         return 1
     fi
-    for command in curl sha256sum tar mktemp ln; do
+    for command in curl sha256sum tar mktemp ln install; do
         command -v "$command" >/dev/null || { printf 'Missing prerequisite: %s\n' "$command" >&2; return 1; }
     done
     umask 077
@@ -96,12 +99,16 @@ download_release() {
         printf '%s\n' 'Workboard needs a private, user-owned cache directory (mode 0700).' >&2
         return 1
     fi
-    binary="$cache/soulsteads-workboard-v0.4.0-linux-x86_64"
+    bin="$HOME/.soulsteads/bin"
+    check_default_home
+    prepare_private_dir "$HOME/.soulsteads"
+    prepare_private_dir "$bin"
+    binary="$bin/soulsteads-workboard-v0.4.0-linux-x86_64"
     archive="$cache/$archive_name-v0.4.0.tar.gz"
     if [[ -f $binary && ! -L $binary && -x $binary ]] && same_digest "$binary" "$binary_sha"; then
         return 0
     fi
-    [[ ! -e $binary && ! -L $binary ]] || { printf '%s\n' 'Existing cached Workboard binary failed verification; move it aside before retrying.' >&2; return 1; }
+    [[ ! -e $binary && ! -L $binary ]] || { printf '%s\n' 'Existing Workboard binary failed verification; move it aside before retrying.' >&2; return 1; }
     download_dir=$(mktemp -d "$cache/.download.XXXXXXXX")
     curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 120 "$archive_url" -o "$download_dir/release.tar.gz"
     same_digest "$download_dir/release.tar.gz" "$archive_sha" || { printf '%s\n' 'Workboard archive checksum mismatch; nothing installed.' >&2; return 1; }
@@ -112,13 +119,24 @@ download_release() {
     if ! ln -T -- "$download_dir/release.tar.gz" "$archive"; then
         [[ -f $archive && ! -L $archive ]] && same_digest "$archive" "$archive_sha" || return 1
     fi
-    if ! ln -T -- "$download_dir/workboard" "$binary"; then
+    # Stage in the bin filesystem, then hard-link without overwriting.
+    bin_stage=$(mktemp -d "$bin/.workboard-install.XXXXXXXX")
+    install -m 700 -- "$download_dir/workboard" "$bin_stage/workboard"
+    if ! ln -T -- "$bin_stage/workboard" "$binary"; then
         [[ -f $binary && ! -L $binary && -x $binary ]] && same_digest "$binary" "$binary_sha" || return 1
     fi
+    rm -rf -- "$bin_stage"
+    bin_stage=
 }
 
 resolve_binary() {
     local resolved
+    if [[ -z ${WORKBOARD_BIN+x} && -f $HOME/.soulsteads/bin/soulsteads-workboard && ! -L $HOME/.soulsteads/bin/soulsteads-workboard && -x $HOME/.soulsteads/bin/soulsteads-workboard ]]; then
+        check_default_home
+        check_private_dir "$HOME/.soulsteads"
+        check_private_dir "$HOME/.soulsteads/bin"
+        binary="$HOME/.soulsteads/bin/soulsteads-workboard"
+    fi
     if resolved=$(command -v "$binary" 2>/dev/null) && "$resolved" setup --help >/dev/null 2>&1; then
         binary=$resolved
         legacy=false
@@ -146,6 +164,37 @@ legacy_setup() {
     else
         return 1
     fi
+}
+
+check_private_dir() {
+    local directory=$1 mode
+    [[ -d $directory && ! -L $directory && -O $directory ]] ||
+        { printf '%s\n' 'Workboard needs private, user-owned default directories (mode 0700).' >&2; return 1; }
+    if mode=$(stat -c '%a' -- "$directory" 2>/dev/null); then
+        :
+    else
+        mode=$(stat -f '%Lp' "$directory") || return 1
+    fi
+    [[ $mode == 700 ]] ||
+        { printf '%s\n' 'Workboard needs private default directories (mode 0700).' >&2; return 1; }
+}
+
+check_default_home() {
+    local mode
+    [[ $EUID != 0 && -d $HOME && ! -L $HOME && -O $HOME ]] ||
+        { printf '%s\n' 'Use a private user HOME for default paths; system operation needs an explicit --db.' >&2; return 1; }
+    if mode=$(stat -c '%a' -- "$HOME" 2>/dev/null); then :; else mode=$(stat -f '%Lp' "$HOME") || return 1; fi
+    [[ $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
+        { printf '%s\n' 'HOME must not be group/world-writable.' >&2; return 1; }
+}
+
+prepare_private_dir() {
+    local directory=$1
+    [[ ! -L $directory ]] || { printf '%s\n' 'Unsafe default Workboard directory: symbolic link.' >&2; return 1; }
+    if [[ ! -e $directory ]]; then
+        mkdir -m 700 -- "$directory"
+    fi
+    check_private_dir "$directory"
 }
 
 if [[ -L $database || ( -e $database && ! -f $database ) ]]; then
@@ -185,7 +234,9 @@ if [[ ! -f $database ]]; then
     fi
     umask 077
     if [[ $database == "$default_db" ]]; then
-        mkdir -p -- "${database%/*}"
+        check_default_home
+        prepare_private_dir "$HOME/.soulsteads"
+        prepare_private_dir "${database%/*}"
     fi
     resolve_binary
     if [[ $mode == --install-service ]]; then check_service_unit; fi
@@ -205,6 +256,11 @@ if [[ ! -f $database ]]; then
     unset setup_output
     exec 3>&-
 else
+    if [[ $database == "$default_db" ]]; then
+        check_default_home
+        check_private_dir "$HOME/.soulsteads"
+        check_private_dir "${database%/*}"
+    fi
     resolve_binary
     if [[ $mode == --install-service ]]; then check_service_unit; fi
 fi
