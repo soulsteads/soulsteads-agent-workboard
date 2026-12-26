@@ -2,7 +2,9 @@
 //! route calls this repository. The host that constructs it is trusted to bind
 //! an authenticated principal; opaque IDs are identifiers, not credentials.
 //! Never open an existing board database with this module.
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read},
@@ -13,12 +15,13 @@ use std::{
 use uuid::Uuid;
 
 const APPLICATION_ID: i32 = 0x5742_5031; // WBP1, intentionally distinct from the board.
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE principals (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('human','agent')),
-    display_name TEXT NOT NULL
+    display_name TEXT NOT NULL,
+    credential_digest BLOB NOT NULL UNIQUE CHECK(length(credential_digest)=32)
 );
 CREATE TABLE workspaces (
     id TEXT PRIMARY KEY NOT NULL,
@@ -28,6 +31,9 @@ CREATE TABLE memberships (
     workspace_id TEXT NOT NULL REFERENCES workspaces(id),
     principal_id TEXT NOT NULL REFERENCES principals(id),
     role TEXT NOT NULL CHECK(role IN ('owner','member','viewer')),
+    active INTEGER NOT NULL CHECK(active IN (0,1)),
+    revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>0),
+    CHECK(role!='owner' OR active=1),
     PRIMARY KEY(workspace_id, principal_id)
 );
 CREATE UNIQUE INDEX one_workspace_owner ON memberships(workspace_id) WHERE role='owner';
@@ -139,6 +145,52 @@ pub struct Item {
     pub title: String,
 }
 
+/// A host-provisioned enrollment credential, returned once. No Debug or serializable
+/// representation; the host must protect the secret and its delivery.
+pub struct EnrollmentSecret(String);
+
+impl EnrollmentSecret {
+    pub fn expose_secret(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Verified by this repository's private credential record, not a supplied ID.
+/// Revalidated in each transaction. No public constructor or serialization.
+#[derive(Clone)]
+pub struct AuthenticatedPrincipal {
+    id: PrincipalId,
+    digest: [u8; 32],
+}
+
+impl AuthenticatedPrincipal {
+    pub fn id(&self) -> PrincipalId {
+        self.id
+    }
+}
+
+/// A verified workspace selection. Old selections are never revalidated
+/// into a newer membership revision automatically.
+#[derive(Clone)]
+pub struct WorkspaceScope {
+    actor: AuthenticatedPrincipal,
+    workspace: WorkspaceId,
+    revision: i64,
+}
+
+fn digest(secret: &str) -> Result<[u8; 32], Error> {
+    if secret.len() != 43 {
+        return Err(Error::Unavailable);
+    }
+    let bytes = URL_SAFE_NO_PAD
+        .decode(secret)
+        .map_err(|_| Error::Unavailable)?;
+    if bytes.len() != 32 || URL_SAFE_NO_PAD.encode(&bytes) != secret {
+        return Err(Error::Unavailable);
+    }
+    Ok(Sha256::digest(bytes).into())
+}
+
 pub struct Repository {
     conn: Connection,
 }
@@ -247,17 +299,30 @@ enum Action {
     Manage,
 }
 
-fn authorize(
-    tx: &Connection,
-    principal: PrincipalId,
-    workspace: WorkspaceId,
-    action: Action,
-) -> Result<(), Error> {
+fn verify_principal(tx: &Connection, actor: &AuthenticatedPrincipal) -> Result<(), Error> {
+    let found: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM principals WHERE id=?1 AND credential_digest=?2)",
+        params![actor.id.as_text(), actor.digest.as_slice()],
+        |row| row.get(0),
+    )?;
+    if found {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
+}
+
+fn authorize(tx: &Connection, scope: &WorkspaceScope, action: Action) -> Result<(), Error> {
+    verify_principal(tx, &scope.actor)?;
     let role: Option<String> = tx
         .query_row(
-            "SELECT m.role FROM memberships m JOIN principals p ON p.id=m.principal_id
-         WHERE m.workspace_id=?1 AND m.principal_id=?2",
-            params![workspace.as_text(), principal.as_text()],
+            "SELECT role FROM memberships WHERE workspace_id=?1 AND principal_id=?2
+             AND active=1 AND revision=?3",
+            params![
+                scope.workspace.as_text(),
+                scope.actor.id.as_text(),
+                scope.revision
+            ],
             |row| row.get(0),
         )
         .optional()?;
@@ -319,38 +384,85 @@ impl Repository {
         Ok(Self { conn })
     }
 
-    /// Trusted host provisioning. No authentication or network entrypoint.
+    /// Trusted host provisioning. No public or network entrypoint.
     /// Display names do not participate in identity.
     pub fn provision_principal(
         &mut self,
         kind: PrincipalKind,
         display_name: &str,
-    ) -> Result<PrincipalId, Error> {
+    ) -> Result<(PrincipalId, EnrollmentSecret), Error> {
         let display_name = value(display_name)?;
         let id = PrincipalId::new();
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random).map_err(|_| Error::Storage)?;
+        let secret = EnrollmentSecret(URL_SAFE_NO_PAD.encode(random));
+        let hash = digest(secret.expose_secret())?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO principals(id,kind,display_name) VALUES(?1,?2,?3)",
-            params![id.as_text(), kind.name(), display_name],
+            "INSERT INTO principals(id,kind,display_name,credential_digest) VALUES(?1,?2,?3,?4)",
+            params![id.as_text(), kind.name(), display_name, hash.as_slice()],
         )?;
         tx.commit()?;
-        Ok(id)
+        Ok((id, secret))
+    }
+
+    /// Verify the host-provisioned credential; a public principal ID is never
+    /// accepted here. The pilot has no transport, remote enrollment or login.
+    pub fn authenticate(&mut self, secret: &str) -> Result<AuthenticatedPrincipal, Error> {
+        let hash = digest(secret)?;
+        let tx = self.conn.transaction()?;
+        let id: String = tx
+            .query_row(
+                "SELECT id FROM principals WHERE credential_digest=?1",
+                [hash.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Unavailable)?;
+        let actor = AuthenticatedPrincipal {
+            id: PrincipalId::parse(&id).map_err(|_| Error::InvalidStore)?,
+            digest: hash,
+        };
+        tx.commit()?;
+        Ok(actor)
+    }
+
+    /// Explicitly select the current active membership for a verified actor.
+    /// Authorization rechecks that exact revision on every scoped operation.
+    pub fn select_scope(
+        &mut self,
+        actor: &AuthenticatedPrincipal,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceScope, Error> {
+        let tx = self.conn.transaction()?;
+        verify_principal(&tx, actor)?;
+        let revision: i64 = tx.query_row(
+            "SELECT revision FROM memberships WHERE workspace_id=?1 AND principal_id=?2 AND active=1",
+            params![workspace.as_text(), actor.id.as_text()], |row| row.get(0),
+        ).optional()?.ok_or(Error::Unavailable)?;
+        tx.commit()?;
+        Ok(WorkspaceScope {
+            actor: actor.clone(),
+            workspace,
+            revision,
+        })
     }
 
     /// Only a provisioned human may create a workspace and own it.
     pub fn create_workspace(
         &mut self,
-        principal: PrincipalId,
+        principal: &AuthenticatedPrincipal,
         display_name: &str,
     ) -> Result<WorkspaceId, Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        verify_principal(&tx, principal)?;
         let human: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM principals WHERE id=?1 AND kind='human')",
-            [principal.as_text()],
+            [principal.id.as_text()],
             |row| row.get(0),
         )?;
         if !human {
@@ -363,8 +475,8 @@ impl Repository {
             params![id.as_text(), display_name],
         )?;
         tx.execute(
-            "INSERT INTO memberships(workspace_id,principal_id,role) VALUES(?1,?2,'owner')",
-            params![id.as_text(), principal.as_text()],
+            "INSERT INTO memberships(workspace_id,principal_id,role,active,revision) VALUES(?1,?2,'owner',1,1)",
+            params![id.as_text(), principal.id.as_text()],
         )?;
         tx.commit()?;
         Ok(id)
@@ -374,16 +486,15 @@ impl Repository {
     /// principal a non-owner role. Owner transfer is deliberately absent.
     pub fn share(
         &mut self,
-        actor: PrincipalId,
-        workspace: WorkspaceId,
+        scope: &WorkspaceScope,
         target: PrincipalId,
         role: Role,
     ) -> Result<(), Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        authorize(&tx, actor, workspace, Action::Manage)?;
-        if actor == target || role == Role::Owner {
+        authorize(&tx, scope, Action::Manage)?;
+        if scope.actor.id == target || role == Role::Owner {
             return Err(Error::Unavailable);
         }
         let found: bool = tx.query_row(
@@ -395,10 +506,10 @@ impl Repository {
             return Err(Error::Unavailable);
         }
         let changed = tx.execute(
-            "INSERT INTO memberships(workspace_id,principal_id,role) VALUES(?1,?2,?3)
-             ON CONFLICT(workspace_id,principal_id) DO UPDATE SET role=excluded.role
+            "INSERT INTO memberships(workspace_id,principal_id,role,active,revision) VALUES(?1,?2,?3,1,1)
+             ON CONFLICT(workspace_id,principal_id) DO UPDATE SET role=excluded.role,active=1,revision=memberships.revision+1
              WHERE memberships.role!='owner'",
-            params![workspace.as_text(), target.as_text(), role.name()],
+            params![scope.workspace.as_text(), target.as_text(), role.name()],
         )?;
         if changed != 1 {
             return Err(Error::Unavailable);
@@ -407,22 +518,17 @@ impl Repository {
         Ok(())
     }
 
-    pub fn revoke(
-        &mut self,
-        actor: PrincipalId,
-        workspace: WorkspaceId,
-        target: PrincipalId,
-    ) -> Result<(), Error> {
+    pub fn revoke(&mut self, scope: &WorkspaceScope, target: PrincipalId) -> Result<(), Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        authorize(&tx, actor, workspace, Action::Manage)?;
-        if actor == target {
+        authorize(&tx, scope, Action::Manage)?;
+        if scope.actor.id == target {
             return Err(Error::Unavailable);
         }
         let removed = tx.execute(
-            "DELETE FROM memberships WHERE workspace_id=?1 AND principal_id=?2 AND role!='owner'",
-            params![workspace.as_text(), target.as_text()],
+            "UPDATE memberships SET active=0,revision=revision+1 WHERE workspace_id=?1 AND principal_id=?2 AND role!='owner' AND active=1",
+            params![scope.workspace.as_text(), target.as_text()],
         )?;
         if removed != 1 {
             return Err(Error::Unavailable);
@@ -431,14 +537,18 @@ impl Repository {
         Ok(())
     }
 
-    pub fn list_workspaces(&mut self, principal: PrincipalId) -> Result<Vec<Workspace>, Error> {
+    pub fn list_workspaces(
+        &mut self,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<Vec<Workspace>, Error> {
         let tx = self.conn.transaction()?;
+        verify_principal(&tx, principal)?;
         let rows = {
             let mut stmt = tx.prepare(
                 "SELECT w.id,w.display_name FROM workspaces w JOIN memberships m
-                 ON m.workspace_id=w.id WHERE m.principal_id=?1 ORDER BY w.id",
+                 ON m.workspace_id=w.id WHERE m.principal_id=?1 AND m.active=1 ORDER BY w.id",
             )?;
-            stmt.query_map([principal.as_text()], |row| {
+            stmt.query_map([principal.id.as_text()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -456,37 +566,28 @@ impl Repository {
         Ok(result)
     }
 
-    pub fn create_item(
-        &mut self,
-        principal: PrincipalId,
-        workspace: WorkspaceId,
-        title: &str,
-    ) -> Result<ItemId, Error> {
+    pub fn create_item(&mut self, scope: &WorkspaceScope, title: &str) -> Result<ItemId, Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        authorize(&tx, principal, workspace, Action::Write)?;
+        authorize(&tx, scope, Action::Write)?;
         let title = value(title)?;
         let id = ItemId::new();
         tx.execute(
             "INSERT INTO items(workspace_id,id,title) VALUES(?1,?2,?3)",
-            params![workspace.as_text(), id.as_text(), title],
+            params![scope.workspace.as_text(), id.as_text(), title],
         )?;
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn list_items(
-        &mut self,
-        principal: PrincipalId,
-        workspace: WorkspaceId,
-    ) -> Result<Vec<Item>, Error> {
+    pub fn list_items(&mut self, scope: &WorkspaceScope) -> Result<Vec<Item>, Error> {
         let tx = self.conn.transaction()?;
-        authorize(&tx, principal, workspace, Action::Read)?;
+        authorize(&tx, scope, Action::Read)?;
         let rows = {
             let mut stmt =
                 tx.prepare("SELECT id,title FROM items WHERE workspace_id=?1 ORDER BY id")?;
-            stmt.query_map([workspace.as_text()], |row| {
+            stmt.query_map([scope.workspace.as_text()], |row| {
                 Ok((row.get::<_, String>(0)?, row.get(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -504,18 +605,13 @@ impl Repository {
         Ok(result)
     }
 
-    pub fn read_item(
-        &mut self,
-        principal: PrincipalId,
-        workspace: WorkspaceId,
-        item: ItemId,
-    ) -> Result<Item, Error> {
+    pub fn read_item(&mut self, scope: &WorkspaceScope, item: ItemId) -> Result<Item, Error> {
         let tx = self.conn.transaction()?;
-        authorize(&tx, principal, workspace, Action::Read)?;
+        authorize(&tx, scope, Action::Read)?;
         let title = tx
             .query_row(
                 "SELECT title FROM items WHERE workspace_id=?1 AND id=?2",
-                params![workspace.as_text(), item.as_text()],
+                params![scope.workspace.as_text(), item.as_text()],
                 |row| row.get(0),
             )
             .optional()?
@@ -542,90 +638,111 @@ mod tests {
         assert!(matches!(result, Err(Error::Unavailable)));
     }
 
+    fn enrolled(db: &mut Repository, kind: PrincipalKind, name: &str) -> AuthenticatedPrincipal {
+        let (id, secret) = db.provision_principal(kind, name).unwrap();
+        let actor = db.authenticate(secret.expose_secret()).unwrap();
+        assert_eq!(id, actor.id());
+        unavailable(db.authenticate(&id.as_text()));
+        actor
+    }
+
     #[test]
     fn two_humans_and_agents_are_isolated_until_shared_and_revoked() {
         let (_dir, path) = fixture();
         let mut db = Repository::create(&path).unwrap();
-        // Equal names are deliberately not identity.
-        let a = db.provision_principal(PrincipalKind::Human, "Sam").unwrap();
-        let b = db.provision_principal(PrincipalKind::Human, "Sam").unwrap();
-        let agent_a = db
-            .provision_principal(PrincipalKind::Agent, "Worker")
-            .unwrap();
-        let agent_b = db
-            .provision_principal(PrincipalKind::Agent, "Worker")
-            .unwrap();
-        assert_ne!(a, b);
-        assert_eq!(PrincipalId::parse(&a.as_text()).unwrap(), a);
+        let a = enrolled(&mut db, PrincipalKind::Human, "Sam");
+        let b = enrolled(&mut db, PrincipalKind::Human, "Sam");
+        let agent_a = enrolled(&mut db, PrincipalKind::Agent, "Worker");
+        let agent_b = enrolled(&mut db, PrincipalKind::Agent, "Worker");
+        assert_ne!(a.id(), b.id());
+        assert_eq!(PrincipalId::parse(&a.id().as_text()).unwrap(), a.id());
         assert!(PrincipalId::parse("Sam").is_err());
-        assert_ne!(agent_a, agent_b);
-        let x = db.create_workspace(a, "Team").unwrap();
-        let y = db.create_workspace(b, "Team").unwrap();
+        assert_ne!(agent_a.id(), agent_b.id());
+        let x = db.create_workspace(&a, "Team").unwrap();
+        let y = db.create_workspace(&b, "Team").unwrap();
         assert_ne!(x, y);
-        unavailable(db.create_workspace(agent_a, "Team"));
-        let item_x = db.create_item(a, x, "Report").unwrap();
-        let item_y = db.create_item(b, y, "Report").unwrap();
+        unavailable(db.create_workspace(&agent_a, "Team"));
+        let ax = db.select_scope(&a, x).unwrap();
+        let by = db.select_scope(&b, y).unwrap();
+        let item_x = db.create_item(&ax, "Report").unwrap();
+        let item_y = db.create_item(&by, "Report").unwrap();
         assert_ne!(item_x, item_y);
         assert_eq!(
-            db.list_workspaces(a).unwrap(),
+            db.list_workspaces(&a).unwrap(),
             vec![Workspace {
                 id: x,
                 display_name: "Team".into()
             }]
         );
         assert_eq!(
-            db.list_workspaces(b).unwrap(),
+            db.list_workspaces(&b).unwrap(),
             vec![Workspace {
                 id: y,
                 display_name: "Team".into()
             }]
         );
-        unavailable(db.list_items(a, y));
-        unavailable(db.read_item(a, y, item_y));
-        unavailable(db.read_item(a, x, item_y));
-        unavailable(db.read_item(a, x, ItemId::new()));
-        unavailable(db.create_item(a, y, "Forbidden"));
-        unavailable(db.share(b, x, agent_b, Role::Member));
-        unavailable(db.share(a, x, b, Role::Owner));
-        unavailable(db.revoke(a, x, a));
-        db.share(a, x, agent_a, Role::Member).unwrap();
-        db.share(b, y, agent_b, Role::Member).unwrap();
-        let shared = db.create_item(agent_a, x, "Shared").unwrap();
-        unavailable(db.read_item(agent_b, x, shared));
-        unavailable(db.list_items(agent_b, x));
-        unavailable(db.share(agent_a, x, b, Role::Viewer));
-        db.share(a, x, b, Role::Viewer).unwrap();
-        assert_eq!(db.list_workspaces(b).unwrap().len(), 2);
-        assert_eq!(db.read_item(b, x, item_x).unwrap().title, "Report");
-        assert_eq!(db.list_items(b, x).unwrap().len(), 2);
-        unavailable(db.create_item(b, x, "No write"));
-        unavailable(db.share(b, x, agent_b, Role::Viewer));
-        db.share(a, x, b, Role::Member).unwrap();
-        let by_b = db.create_item(b, x, "Joint").unwrap();
-        assert_eq!(db.read_item(a, x, by_b).unwrap().title, "Joint");
-        // A second open handle must recheck membership in the next transaction.
+        unavailable(db.select_scope(&a, y));
+        unavailable(db.select_scope(&b, x));
+        unavailable(db.read_item(&ax, item_y));
+        unavailable(db.read_item(&ax, ItemId::new()));
+        unavailable(db.share(&ax, b.id(), Role::Owner));
+        unavailable(db.revoke(&ax, a.id()));
+        db.share(&ax, agent_a.id(), Role::Member).unwrap();
+        db.share(&by, agent_b.id(), Role::Member).unwrap();
+        let agent_ax = db.select_scope(&agent_a, x).unwrap();
+        let agent_by = db.select_scope(&agent_b, y).unwrap();
+        let shared = db.create_item(&agent_ax, "Shared").unwrap();
+        unavailable(db.read_item(&agent_by, shared));
+        unavailable(db.select_scope(&agent_b, x));
+        unavailable(db.share(&agent_ax, b.id(), Role::Viewer));
+        db.share(&ax, b.id(), Role::Viewer).unwrap();
+        let viewer_bx = db.select_scope(&b, x).unwrap();
+        assert_eq!(db.list_workspaces(&b).unwrap().len(), 2);
+        assert_eq!(db.read_item(&viewer_bx, item_x).unwrap().title, "Report");
+        assert_eq!(db.list_items(&viewer_bx).unwrap().len(), 2);
+        unavailable(db.create_item(&viewer_bx, "No write"));
+        unavailable(db.share(&viewer_bx, agent_b.id(), Role::Viewer));
+        db.share(&ax, b.id(), Role::Member).unwrap();
+        unavailable(db.read_item(&viewer_bx, item_x));
+        let bx = db.select_scope(&b, x).unwrap();
+        let by_b = db.create_item(&bx, "Joint").unwrap();
+        assert_eq!(db.read_item(&ax, by_b).unwrap().title, "Joint");
         let mut second = Repository::open(&path).unwrap();
-        assert_eq!(second.read_item(b, x, item_x).unwrap().title, "Report");
-        db.revoke(a, x, b).unwrap();
-        unavailable(second.read_item(b, x, item_x));
-        unavailable(second.list_items(b, x));
-        unavailable(second.create_item(b, x, "Revoked"));
+        assert_eq!(second.read_item(&bx, item_x).unwrap().title, "Report");
+        db.revoke(&ax, b.id()).unwrap();
+        unavailable(second.read_item(&bx, item_x));
+        unavailable(second.list_items(&bx));
+        unavailable(second.create_item(&bx, "Revoked"));
+        unavailable(second.select_scope(&b, x));
         assert_eq!(
-            second.list_workspaces(b).unwrap(),
+            second.list_workspaces(&b).unwrap(),
             vec![Workspace {
                 id: y,
                 display_name: "Team".into()
             }]
         );
-        assert_eq!(second.read_item(b, y, item_y).unwrap().title, "Report");
-        db.revoke(a, x, agent_a).unwrap();
-        unavailable(second.read_item(agent_a, x, shared));
-        assert_eq!(second.list_items(a, x).unwrap().len(), 3);
+        assert_eq!(second.read_item(&by, item_y).unwrap().title, "Report");
+        db.revoke(&ax, agent_a.id()).unwrap();
+        unavailable(second.read_item(&agent_ax, shared));
+        assert_eq!(second.list_items(&ax).unwrap().len(), 3);
+        db.share(&ax, b.id(), Role::Member).unwrap();
+        unavailable(second.read_item(&bx, item_x));
+        unavailable(second.read_item(&viewer_bx, item_x));
+        let reenrolled_bx = second.select_scope(&b, x).unwrap();
+        assert!(reenrolled_bx.revision > bx.revision);
+        assert_eq!(
+            second.read_item(&reenrolled_bx, item_x).unwrap().title,
+            "Report"
+        );
         drop(db);
         drop(second);
         let mut reopened = Repository::open(&path).unwrap();
-        unavailable(reopened.read_item(b, x, item_x));
-        assert_eq!(reopened.read_item(a, x, item_x).unwrap().title, "Report");
+        unavailable(reopened.read_item(&bx, item_x));
+        assert_eq!(
+            reopened.read_item(&reenrolled_bx, item_x).unwrap().title,
+            "Report"
+        );
+        assert_eq!(reopened.read_item(&ax, item_x).unwrap().title, "Report");
     }
 
     #[test]
@@ -633,40 +750,111 @@ mod tests {
         use std::sync::{Arc, Barrier};
         let (_dir, path) = fixture();
         let mut db = Repository::create(&path).unwrap();
-        let a = db
-            .provision_principal(PrincipalKind::Human, "Same")
-            .unwrap();
-        let b = db
-            .provision_principal(PrincipalKind::Human, "Same")
-            .unwrap();
-        let x = db.create_workspace(a, "Same").unwrap();
-        let y = db.create_workspace(b, "Same").unwrap();
+        let a = enrolled(&mut db, PrincipalKind::Human, "Same");
+        let b = enrolled(&mut db, PrincipalKind::Human, "Same");
+        let x = db.create_workspace(&a, "Same").unwrap();
+        let y = db.create_workspace(&b, "Same").unwrap();
+        let ax = db.select_scope(&a, x).unwrap();
+        let by = db.select_scope(&b, y).unwrap();
         let barrier = Arc::new(Barrier::new(2));
-        let task = |principal, workspace| {
+        let task = |scope: WorkspaceScope| {
             let path = path.clone();
             let barrier = barrier.clone();
             std::thread::spawn(move || {
                 barrier.wait();
                 let mut c = Repository::open(&path).unwrap();
                 (0..12)
-                    .map(|_| c.create_item(principal, workspace, "Same").unwrap())
+                    .map(|_| c.create_item(&scope, "Same").unwrap())
                     .collect::<Vec<_>>()
             })
         };
-        let first = task(a, x);
-        let second = task(b, y);
+        let first = task(ax.clone());
+        let second = task(by.clone());
         let ids_a = first.join().unwrap();
         let ids_b = second.join().unwrap();
-        assert_eq!(db.list_items(a, x).unwrap().len(), 12);
-        assert_eq!(db.list_items(b, y).unwrap().len(), 12);
+        assert_eq!(db.list_items(&ax).unwrap().len(), 12);
+        assert_eq!(db.list_items(&by).unwrap().len(), 12);
         for id in ids_a {
-            assert_eq!(db.read_item(a, x, id).unwrap().title, "Same");
-            unavailable(db.read_item(b, y, id));
+            assert_eq!(db.read_item(&ax, id).unwrap().title, "Same");
+            unavailable(db.read_item(&by, id));
         }
         for id in ids_b {
-            assert_eq!(db.read_item(b, y, id).unwrap().title, "Same");
-            unavailable(db.read_item(a, x, id));
+            assert_eq!(db.read_item(&by, id).unwrap().title, "Same");
+            unavailable(db.read_item(&ax, id));
         }
+    }
+
+    #[test]
+    fn enrollment_is_bound_to_store_and_concurrent_changes_invalidate_old_scopes() {
+        use std::sync::{Arc, Barrier};
+        let (_dir, path) = fixture();
+        let mut db = Repository::create(&path).unwrap();
+        let (owner_id, owner_secret) = db
+            .provision_principal(PrincipalKind::Human, "Owner")
+            .unwrap();
+        let owner = db.authenticate(owner_secret.expose_secret()).unwrap();
+        assert_eq!(owner.id(), owner_id);
+        // The credential is not in the principal row.
+        let stored: Vec<u8> = db
+            .conn
+            .query_row(
+                "SELECT credential_digest FROM principals WHERE id=?1",
+                [owner_id.as_text()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored.len(), 32);
+        assert_ne!(stored, owner_secret.expose_secret().as_bytes());
+        unavailable(db.authenticate("not a credential"));
+        let b = enrolled(&mut db, PrincipalKind::Agent, "Agent");
+        let x = db.create_workspace(&owner, "Team").unwrap();
+        let ax = db.select_scope(&owner, x).unwrap();
+        db.share(&ax, b.id(), Role::Member).unwrap();
+        let old = db.select_scope(&b, x).unwrap();
+        let (_other_dir, other_path) = fixture();
+        let mut other = Repository::create(&other_path).unwrap();
+        unavailable(other.authenticate(owner_secret.expose_secret()));
+        unavailable(other.list_workspaces(&owner));
+        unavailable(other.select_scope(&owner, x));
+        unavailable(other.list_items(&ax));
+        let barrier = Arc::new(Barrier::new(2));
+        let writer = |role| {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            let scope = ax.clone();
+            let id = b.id();
+            std::thread::spawn(move || {
+                let mut conn = Repository::open(&path).unwrap();
+                barrier.wait();
+                conn.share(&scope, id, role).unwrap();
+            })
+        };
+        let t1 = writer(Role::Viewer);
+        let t2 = writer(Role::Member);
+        t1.join().unwrap();
+        t2.join().unwrap();
+        unavailable(db.list_items(&old));
+        let current = db.select_scope(&b, x).unwrap();
+        assert_eq!(current.revision, old.revision + 2);
+        db.revoke(&ax, b.id()).unwrap();
+        unavailable(db.revoke(&ax, b.id()));
+        db.share(&ax, b.id(), Role::Member).unwrap();
+        let latest = db.select_scope(&b, x).unwrap();
+        assert_eq!(latest.revision, current.revision + 2);
+        unavailable(db.create_item(&current, "Stale"));
+        db.create_item(&latest, "Fresh").unwrap();
+        db.share(&ax, b.id(), Role::Member).unwrap();
+        unavailable(db.list_items(&latest));
+        let renewed = db.select_scope(&b, x).unwrap();
+        assert_eq!(renewed.revision, latest.revision + 1);
+        assert_eq!(db.list_items(&renewed).unwrap().len(), 1);
+        unavailable(db.share(&ax, b.id(), Role::Owner));
+        unavailable(db.revoke(&ax, owner.id()));
+        let owners: i64 = db.conn.query_row(
+            "SELECT count(*) FROM memberships WHERE workspace_id=?1 AND role='owner' AND active=1",
+            [x.as_text()],|r|r.get(0),
+        ).unwrap();
+        assert_eq!(owners, 1);
     }
 
     #[test]
@@ -713,6 +901,15 @@ mod tests {
         fs::remove_file(path.with_file_name("workspace-pilot.sqlite3-journal")).unwrap();
         let db = Repository::create(&path).unwrap();
         drop(db);
+        let raw = Connection::open(&path).unwrap();
+        raw.pragma_update(None, "user_version", 1).unwrap();
+        drop(raw);
+        let old_contents = fs::read(&path).unwrap();
+        assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
+        assert_eq!(fs::read(&path).unwrap(), old_contents);
+        let raw = Connection::open(&path).unwrap();
+        raw.pragma_update(None, "user_version", VERSION).unwrap();
+        drop(raw);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
