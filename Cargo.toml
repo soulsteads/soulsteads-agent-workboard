@@ -12,6 +12,10 @@ name = "agent_workboard"
 name = "soulsteads-workboard"
 path = "src/main.rs"
 
+[features]
+# Internal library experiment; no CLI/API/MCP route or default state change.
+workspace-preview = []
+
 [dependencies]
 argon2 = "0.5.3"
 axum = "0.8"
