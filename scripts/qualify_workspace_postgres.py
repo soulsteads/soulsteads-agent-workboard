@@ -397,9 +397,12 @@ def opaque(label):
     # Deterministic fixture UUIDs preserve the v3 opaque identifier shape.
     # This is host setup, never a user-selected identity or admission API.
     try:
-        return str(uuid.UUID(label))
+        parsed = uuid.UUID(label)
+        if str(parsed) != label or parsed.version != 4:
+            raise ValueError("not canonical v4")
+        return str(parsed)
     except ValueError:
-        return str(uuid.uuid5(uuid.NAMESPACE_OID, "workboard-fixture:" + label))
+        return str(uuid.UUID(bytes=hashlib.sha256(("workboard-fixture:" + label).encode()).digest()[:16], version=4))
 
 
 def credential(principal):

@@ -52,7 +52,9 @@ roles, states and relationships. Its schema SHA-256 is
 The same small Python transition harness is mapped to the corresponding
 v3 Rust repository methods and SQL invariants. It executes the scenarios on
 both actual engines, not on an in-memory mock. It uses deterministic
-synthetic UUID identities, separately admitted fixture scope, private lease
+synthetic canonical v4-shaped UUID identities (derived from SHA-256 only for
+repeatable comparisons, not production identity generation), separately admitted
+fixture scope, private lease
 generations, a controlled host-fixture clock, and bounded evidence values.
 The SQLite reference is **not** the Rust repository or its authentication
 entrypoint: it uses its exact schema and a source-mapped transition
