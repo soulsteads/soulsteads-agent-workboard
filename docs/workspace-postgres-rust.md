@@ -16,10 +16,20 @@ separate disposable databases, not a model of their methods.
 
 The current operation set includes digest authentication, explicit workspace
 selection, work item creation/read/list, agent-only initial claim or reclaim,
-revision compare-and-set and ordered history. A claim return is a readback,
-not an admission token. Renewal, evidence submission, independent approval,
-lease proof, backup/recovery and product integration are not implemented by
-this Rust adapter yet; their standalone reference coverage is separate.
+revision compare-and-set and ordered history. It now also supports renewal,
+immutable bounded evidence submission and an independent review of the exact
+submission and issue revision. The private lease handle is bound to the
+logical database marker, workspace, worker, membership generation, lease
+generation, exact issue revision and expiry. It is not an identity or a
+substitute for revalidating the current scope in every transaction.
+
+The v3 SQLite pilot has the same transitions and evidence limits; unlike its
+private lease type, the PostgreSQL prototype explicitly includes the store
+marker and worker membership generation in the in-process handle. A new
+connection to the same admitted store may use a current handle, but a
+separate store with an identical copied row set cannot. This is not the
+newer v4 project schema. Actual Rust backup/recovery and product integration
+remain separate; their Python reference coverage is not product proof.
 
 Each operation verifies the expected database marker and current principal
 and membership revision. Read operations use repeatable-read snapshots. A
@@ -52,10 +62,18 @@ installed board, provider, host service or real credential is needed.
 `NoTls` is permitted only for this disposable loopback test; any production
 remote connection requires a separately reviewed verified TLS design.
 
-The test executes identical operation assertions against both databases, plus
-PostgreSQL-only marker mismatch, revocation/regrant, simultaneous claim from
-independent driver connections and a fresh connection's retained readback.
-Ordinary test runs ignore this explicit cluster test.
+The test executes identical operation assertions against both databases:
+same-name items, revision CAS, expiry and replacement, renewal, invalid or
+oversized evidence, exact submission readback, independent approval, foreign
+scope and wrong-submission denial, and ordered history. It independently
+checks stale worker and reviewer membership generations against both engines.
+PostgreSQL-specific assertions exercise marker mismatch, simultaneous claims
+from independent driver connections, immutable evidence/approval database
+privileges, retained readback after reconnect, and a separate disposable
+logical database cloned within the same private cluster with identical rows
+but a fresh marker (foreign lease and scope must be denied). No original
+or production database is cloned. Ordinary test runs ignore this explicit
+cluster test.
 
 ## Dependency and release boundary
 

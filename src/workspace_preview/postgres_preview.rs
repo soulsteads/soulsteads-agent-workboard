@@ -22,9 +22,15 @@ pub struct PgScope {
     workspace: WorkspaceId,
     revision: i64,
 }
-/// Readback of a committed claim, not a lease capability. Renewal and
-/// submission will require a separately qualified origin-bound lease proof.
+/// Private lease proof, bound to the originating logical store, workspace,
+/// worker and membership generation; it is not a substitute for current scope.
+/// No public constructor or serializable representation.
 pub struct PgClaim {
+    instance: Uuid,
+    workspace: WorkspaceId,
+    worker: PrincipalId,
+    membership_revision: i64,
+    generation: Uuid,
     item: WorkItemId,
     revision: i64,
     expires_at: i64,
@@ -116,6 +122,67 @@ fn read(tx: &mut Transaction<'_>, scope: &PgScope, id: WorkItemId) -> Result<Wor
         )?
         .ok_or(Error::Unavailable)?,
     )
+}
+fn clock() -> Result<i64, Error> {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Storage)?
+            .as_secs(),
+    )
+    .map_err(|_| Error::Storage)
+}
+fn expiry(at: i64, seconds: i64) -> Result<i64, Error> {
+    if !(1..=3600).contains(&seconds) {
+        return Err(Error::InvalidValue);
+    }
+    at.checked_add(seconds).ok_or(Error::Storage)
+}
+fn current_member(
+    tx: &mut Transaction<'_>,
+    workspace: WorkspaceId,
+    worker: &str,
+    revision: i64,
+) -> Result<bool, Error> {
+    Ok(tx.query_one("SELECT EXISTS(SELECT 1 FROM memberships WHERE workspace_id=$1 AND principal_id=$2 AND revision=$3 AND active=1 AND role IN ('owner','member'))", &[&workspace.as_text(),&worker,&revision])?.try_get(0)?)
+}
+fn advance(
+    tx: &mut Transaction<'_>,
+    scope: &PgScope,
+    id: WorkItemId,
+    expected: i64,
+    state: &str,
+    kind: &str,
+) -> Result<i64, Error> {
+    let revision = expected.checked_add(1).ok_or(Error::Storage)?;
+    if tx.execute("UPDATE work_items SET state=$1,revision=$2 WHERE workspace_id=$3 AND id=$4 AND revision=$5", &[&state,&revision,&scope.workspace.as_text(),&id.as_text(),&expected])?!=1{return Err(Error::Unavailable)}
+    event(tx, scope, id, revision, kind)?;
+    Ok(revision)
+}
+fn check_claim(
+    tx: &mut Transaction<'_>,
+    scope: &PgScope,
+    claim: &PgClaim,
+    at: i64,
+) -> Result<(), Error> {
+    if claim.instance != scope.actor.instance
+        || claim.workspace != scope.workspace
+        || claim.worker != scope.actor.id
+        || claim.membership_revision != scope.revision
+        || claim.expires_at <= at
+    {
+        return Err(Error::Unavailable);
+    }
+    let current = read(tx, scope, claim.item)?;
+    if current.state != WorkState::Claimed || current.revision != claim.revision {
+        return Err(Error::Unavailable);
+    }
+    let valid:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM work_claims WHERE workspace_id=$1 AND item_id=$2 AND principal_id=$3 AND membership_revision=$4 AND generation=$5 AND expires_at=$6 AND expires_at>$7)", &[&scope.workspace.as_text(),&claim.item.as_text(),&scope.actor.id.as_text(),&scope.revision,&claim.generation.to_string(),&claim.expires_at,&at])?.try_get(0)?;
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
 }
 impl PgRepository {
     // Only the trusted disposable test harness may construct this prototype.
@@ -234,17 +301,8 @@ impl PgRepository {
         if kind != "agent" {
             return Err(Error::Unavailable);
         }
-        let now = i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| Error::Storage)?
-                .as_secs(),
-        )
-        .map_err(|_| Error::Storage)?;
-        if !(1..=3600).contains(&seconds) {
-            return Err(Error::InvalidValue);
-        }
-        let expires_at = now.checked_add(seconds).ok_or(Error::Storage)?;
+        let now = clock()?;
+        let expires_at = expiry(now, seconds)?;
         let current = read(&mut tx, scope, id)?;
         if current.revision != expected {
             return Err(Error::Unavailable);
@@ -256,7 +314,7 @@ impl PgRepository {
                 let worker: String = row.try_get(0)?;
                 let rev: i64 = row.try_get(1)?;
                 let expires: i64 = row.try_get(2)?;
-                let current:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM memberships WHERE workspace_id=$1 AND principal_id=$2 AND revision=$3 AND active=1 AND role IN ('owner','member'))", &[&scope.workspace.as_text(),&worker,&rev])?.try_get(0)?;
+                let current = current_member(&mut tx, scope.workspace, &worker, rev)?;
                 if expires > now && current {
                     return Err(Error::Unavailable);
                 }
@@ -267,17 +325,169 @@ impl PgRepository {
             }
             _ => return Err(Error::Unavailable),
         }
-        let revision = expected.checked_add(1).ok_or(Error::Storage)?;
-        if tx.execute("UPDATE work_items SET state='claimed',revision=$1 WHERE workspace_id=$2 AND id=$3 AND revision=$4", &[&revision,&scope.workspace.as_text(),&id.as_text(),&expected])?!=1{return Err(Error::Unavailable)}
-        let generation = Uuid::new_v4().to_string();
-        tx.execute("INSERT INTO work_claims(workspace_id,item_id,principal_id,membership_revision,generation,expires_at) VALUES($1,$2,$3,$4,$5,$6)", &[&scope.workspace.as_text(),&id.as_text(),&scope.actor.id.as_text(),&scope.revision,&generation,&expires_at])?;
-        event(&mut tx, scope, id, revision, "claimed")?;
+        let revision = advance(&mut tx, scope, id, expected, "claimed", "claimed")?;
+        let generation = Uuid::new_v4();
+        tx.execute("INSERT INTO work_claims(workspace_id,item_id,principal_id,membership_revision,generation,expires_at) VALUES($1,$2,$3,$4,$5,$6)", &[&scope.workspace.as_text(),&id.as_text(),&scope.actor.id.as_text(),&scope.revision,&generation.to_string(),&expires_at])?;
         tx.commit()?;
         Ok(PgClaim {
+            instance: scope.actor.instance,
+            workspace: scope.workspace,
+            worker: scope.actor.id,
+            membership_revision: scope.revision,
+            generation,
             item: id,
             revision,
             expires_at,
         })
+    }
+    pub fn renew_work_claim(
+        &mut self,
+        scope: &PgScope,
+        claim: &PgClaim,
+        seconds: i64,
+    ) -> Result<PgClaim, Error> {
+        let (mut tx, _) = self.scoped(scope, true)?;
+        let now = clock()?;
+        check_claim(&mut tx, scope, claim, now)?;
+        let expires_at = expiry(now, seconds)?;
+        let revision = advance(
+            &mut tx,
+            scope,
+            claim.item,
+            claim.revision,
+            "claimed",
+            "renewed",
+        )?;
+        if tx.execute(
+            "UPDATE work_claims SET expires_at=$1 WHERE workspace_id=$2 AND item_id=$3",
+            &[
+                &expires_at,
+                &scope.workspace.as_text(),
+                &claim.item.as_text(),
+            ],
+        )? != 1
+        {
+            return Err(Error::InvalidStore);
+        }
+        tx.commit()?;
+        Ok(PgClaim {
+            instance: claim.instance,
+            workspace: claim.workspace,
+            worker: claim.worker,
+            membership_revision: claim.membership_revision,
+            generation: claim.generation,
+            revision,
+            expires_at,
+            item: claim.item,
+        })
+    }
+    pub fn submit_work(
+        &mut self,
+        scope: &PgScope,
+        claim: &PgClaim,
+        summary: &str,
+        evidence: &[WorkEvidence],
+    ) -> Result<SubmissionId, Error> {
+        let (mut tx, _) = self.scoped(scope, true)?;
+        check_claim(&mut tx, scope, claim, clock()?)?;
+        let summary = value(summary)?;
+        if evidence.is_empty() || evidence.len() > 64 {
+            return Err(Error::InvalidValue);
+        }
+        for entry in evidence {
+            value(&entry.reference)?;
+            value(&entry.summary)?;
+        }
+        let evidence = serde_json::to_string(evidence).map_err(|_| Error::Storage)?;
+        let id = SubmissionId::parse(&Uuid::new_v4().to_string())?;
+        let revision = advance(
+            &mut tx,
+            scope,
+            claim.item,
+            claim.revision,
+            "in_review",
+            "submitted",
+        )?;
+        tx.execute("INSERT INTO work_submissions(workspace_id,item_id,id,principal_id,membership_revision,revision,summary,evidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", &[&scope.workspace.as_text(),&claim.item.as_text(),&id.as_text(),&scope.actor.id.as_text(),&scope.revision,&revision,&summary,&evidence])?;
+        if tx.execute(
+            "DELETE FROM work_claims WHERE workspace_id=$1 AND item_id=$2",
+            &[&scope.workspace.as_text(), &claim.item.as_text()],
+        )? != 1
+        {
+            return Err(Error::InvalidStore);
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+    pub fn read_work_submission(
+        &mut self,
+        scope: &PgScope,
+        item: WorkItemId,
+        submission: SubmissionId,
+    ) -> Result<WorkSubmission, Error> {
+        let (mut tx, _) = self.scoped(scope, false)?;
+        let row=tx.query_opt("SELECT principal_id,revision,summary,evidence FROM work_submissions WHERE workspace_id=$1 AND item_id=$2 AND id=$3", &[&scope.workspace.as_text(),&item.as_text(),&submission.as_text()])?.ok_or(Error::Unavailable)?;
+        let worker =
+            PrincipalId::parse(&row.try_get::<_, String>(0)?).map_err(|_| Error::InvalidStore)?;
+        let evidence =
+            serde_json::from_str(&row.try_get::<_, String>(3)?).map_err(|_| Error::InvalidStore)?;
+        let result = WorkSubmission {
+            id: submission,
+            worker,
+            revision: row.try_get(1)?,
+            summary: row.try_get(2)?,
+            evidence,
+        };
+        tx.commit()?;
+        Ok(result)
+    }
+    pub fn approve_work(
+        &mut self,
+        scope: &PgScope,
+        item: WorkItemId,
+        submission: SubmissionId,
+        expected: i64,
+        note: &str,
+    ) -> Result<(), Error> {
+        let (mut tx, _) = self.scoped(scope, true)?;
+        let current = read(&mut tx, scope, item)?;
+        if current.state != WorkState::InReview || current.revision != expected {
+            return Err(Error::Unavailable);
+        }
+        let row=tx.query_opt("SELECT principal_id,membership_revision,revision FROM work_submissions WHERE workspace_id=$1 AND item_id=$2 AND id=$3", &[&scope.workspace.as_text(),&item.as_text(),&submission.as_text()])?.ok_or(Error::Unavailable)?;
+        let worker: String = row.try_get(0)?;
+        let worker_rev: i64 = row.try_get(1)?;
+        let submitted_rev: i64 = row.try_get(2)?;
+        if submitted_rev != expected
+            || worker == scope.actor.id.as_text()
+            || !current_member(&mut tx, scope.workspace, &worker, worker_rev)?
+        {
+            return Err(Error::Unavailable);
+        }
+        let note = value(note)?;
+        let revision = advance(&mut tx, scope, item, expected, "approved", "approved")?;
+        tx.execute("INSERT INTO work_approvals(workspace_id,item_id,submission_id,reviewer_id,membership_revision,revision,note) VALUES($1,$2,$3,$4,$5,$6,$7)", &[&scope.workspace.as_text(),&item.as_text(),&submission.as_text(),&scope.actor.id.as_text(),&scope.revision,&revision,&note])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn read_work_approval(
+        &mut self,
+        scope: &PgScope,
+        item: WorkItemId,
+        submission: SubmissionId,
+    ) -> Result<WorkApproval, Error> {
+        let (mut tx, _) = self.scoped(scope, false)?;
+        let row=tx.query_opt("SELECT reviewer_id,revision,note FROM work_approvals WHERE workspace_id=$1 AND item_id=$2 AND submission_id=$3", &[&scope.workspace.as_text(),&item.as_text(),&submission.as_text()])?.ok_or(Error::Unavailable)?;
+        let reviewer =
+            PrincipalId::parse(&row.try_get::<_, String>(0)?).map_err(|_| Error::InvalidStore)?;
+        let result = WorkApproval {
+            submission,
+            reviewer,
+            revision: row.try_get(1)?,
+            note: row.try_get(2)?,
+        };
+        tx.commit()?;
+        Ok(result)
     }
     pub fn work_history(
         &mut self,
@@ -318,13 +528,20 @@ mod tests {
         runtime: String,
     }
     fn client(f: &Fixture, role: &str, password: &str) -> Client {
+        client_database(f, role, password, "workboard_contract")
+    }
+    fn client_database(f: &Fixture, role: &str, password: &str, database: &str) -> Client {
+        assert!(matches!(
+            database,
+            "postgres" | "workboard_contract" | "workboard_other"
+        ));
         assert!(password.len() == 48 && password.bytes().all(|v| v.is_ascii_hexdigit()));
         Config::new()
             .host("127.0.0.1")
             .port(f.port)
             .user(role)
             .password(password)
-            .dbname("workboard_contract")
+            .dbname(database)
             .connect_timeout(Duration::from_secs(5))
             .connect(NoTls)
             .map_err(|_| Error::Storage)
@@ -396,6 +613,162 @@ mod tests {
             a
         }};
     }
+    fn evidence() -> Vec<WorkEvidence> {
+        vec![WorkEvidence {
+            reference: "fixture:result".into(),
+            summary: "synthetic review evidence".into(),
+        }]
+    }
+    macro_rules! review_scenario {
+        ($repo:expr,$a:expr,$b:expr,$worker:expr,$viewer:expr,$reviewer:expr) => {{
+            let repo = &mut $repo;
+            let item = repo
+                .create_work_item(&$a, "project", "REVIEW-1", "same")
+                .unwrap();
+            let claim = repo.claim_work_item(&$worker, item, 1, 120).unwrap();
+            assert!(matches!(
+                repo.renew_work_claim(&$b, &claim, 120),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.renew_work_claim(&$a, &claim, 120),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.renew_work_claim(&$worker, &claim, 0),
+                Err(Error::InvalidValue)
+            ));
+            let renewed = repo.renew_work_claim(&$worker, &claim, 120).unwrap();
+            assert_eq!(renewed.revision(), 3);
+            assert!(matches!(
+                repo.renew_work_claim(&$worker, &claim, 120),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.submit_work(&$worker, &claim, "done", &evidence()),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.submit_work(&$worker, &renewed, "done", &[]),
+                Err(Error::InvalidValue)
+            ));
+            assert!(matches!(
+                repo.submit_work(&$worker, &renewed, "done", &vec![evidence()[0].clone(); 65]),
+                Err(Error::InvalidValue)
+            ));
+            assert!(matches!(
+                repo.submit_work(&$viewer, &renewed, "done", &evidence()),
+                Err(Error::Unavailable)
+            ));
+            let malformed = [WorkEvidence {
+                reference: "bad\nreference".into(),
+                summary: "synthetic".into(),
+            }];
+            assert!(matches!(
+                repo.submit_work(&$worker, &renewed, "done", &malformed),
+                Err(Error::InvalidValue)
+            ));
+            let submission = repo
+                .submit_work(&$worker, &renewed, "done", &evidence())
+                .unwrap();
+            assert_eq!(
+                repo.read_work_item(&$a, item).unwrap().submission,
+                Some(submission)
+            );
+            let result = repo
+                .read_work_submission(&$viewer, item, submission)
+                .unwrap();
+            assert_eq!(result.summary, "done");
+            assert_eq!(result.revision, 4);
+            assert_eq!(result.evidence, evidence());
+            assert!(matches!(
+                repo.read_work_submission(&$b, item, submission),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.submit_work(&$worker, &renewed, "done", &evidence()),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.approve_work(&$worker, item, submission, 4, "review"),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.approve_work(&$viewer, item, submission, 4, "review"),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.approve_work(&$reviewer, item, submission, 3, "review"),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.approve_work(&$b, item, submission, 4, "review"),
+                Err(Error::Unavailable)
+            ));
+            let wrong = SubmissionId::parse(&Uuid::new_v4().to_string()).unwrap();
+            assert!(matches!(
+                repo.approve_work(&$reviewer, item, wrong, 4, "review"),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.read_work_approval(&$a, item, submission),
+                Err(Error::Unavailable)
+            ));
+            repo.approve_work(&$reviewer, item, submission, 4, "independent review")
+                .unwrap();
+            let approval = repo.read_work_approval(&$viewer, item, submission).unwrap();
+            assert_eq!(approval.revision, 5);
+            assert_eq!(approval.note, "independent review");
+            assert_ne!(approval.reviewer, result.worker);
+            assert!(matches!(
+                repo.read_work_approval(&$b, item, submission),
+                Err(Error::Unavailable)
+            ));
+            assert!(matches!(
+                repo.approve_work(&$reviewer, item, submission, 4, "repeat"),
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(
+                repo.read_work_item(&$a, item).unwrap().state,
+                WorkState::Approved
+            );
+            assert_eq!(
+                repo.read_work_submission(&$a, item, submission).unwrap(),
+                result
+            );
+            assert_eq!(
+                repo.work_history(&$a, item)
+                    .unwrap()
+                    .iter()
+                    .map(|e| (e.revision, e.event.as_str()))
+                    .collect::<Vec<_>>(),
+                vec![
+                    (1, "created"),
+                    (2, "claimed"),
+                    (3, "renewed"),
+                    (4, "submitted"),
+                    (5, "approved")
+                ]
+            );
+            (item, submission)
+        }};
+    }
+    fn member_transition(
+        control: &mut Client,
+        workspace: WorkspaceId,
+        principal: PrincipalId,
+        active: i64,
+    ) {
+        let mut tx = control.transaction().map_err(|_| Error::Storage).unwrap();
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))",
+            &[&workspace.as_text()],
+        )
+        .map_err(|_| Error::Storage)
+        .unwrap();
+        assert_eq!(tx.execute("UPDATE memberships SET active=$1,revision=revision+1 WHERE workspace_id=$2 AND principal_id=$3", &[&active,&workspace.as_text(),&principal.as_text()]).map_err(|_|Error::Storage).unwrap(),1);
+        tx.commit().map_err(|_| Error::Storage).unwrap();
+    }
     #[test]
     #[ignore = "requires confirmed disposable cluster via scripts/qualify_workspace_postgres_rust.py"]
     fn real_sqlite_and_postgres() {
@@ -446,6 +819,7 @@ mod tests {
             PrincipalKind::Human,
             PrincipalKind::Agent,
             PrincipalKind::Human,
+            PrincipalKind::Human,
         ] {
             let (id, secret) = sqlite.provision_principal(kind, "same").unwrap();
             let hash = digest(secret.expose_secret()).unwrap();
@@ -480,7 +854,7 @@ mod tests {
                 .map_err(|_| Error::Storage)
                 .unwrap();
         }
-        for (idx, role) in [(2, Role::Member), (3, Role::Viewer)] {
+        for (idx, role) in [(2, Role::Member), (3, Role::Viewer), (4, Role::Member)] {
             sqlite.share(&a, actors[idx].0, role).unwrap();
             control
                 .execute(
@@ -494,7 +868,76 @@ mod tests {
         let sv = sqlite.authenticate(actors[3].1.expose_secret()).unwrap();
         let worker = sqlite.select_scope(&sw, wa).unwrap();
         let viewer = sqlite.select_scope(&sv, wa).unwrap();
+        let sr = sqlite.authenticate(actors[4].1.expose_secret()).unwrap();
+        let reviewer = sqlite.select_scope(&sr, wa).unwrap();
         let _ = scenario!(sqlite, a, b, worker, viewer);
+        let _ = review_scenario!(sqlite, a, b, worker, viewer, reviewer);
+        // Actual expiry, not a fabricated caller clock.
+        let expiry_item = sqlite
+            .create_work_item(&a, "project", "EXPIRED-1", "same")
+            .unwrap();
+        let expired = sqlite.claim_work_item(&worker, expiry_item, 1, 1).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while clock().unwrap() < expired.expires_at() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture clock did not advance"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(matches!(
+            sqlite.renew_work_claim(&worker, &expired, 120),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            sqlite.submit_work(&worker, &expired, "expired", &evidence()),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            sqlite
+                .claim_work_item(&worker, expiry_item, 2, 120)
+                .unwrap()
+                .revision(),
+            3
+        );
+        // Actual SQLite stale reviewer and worker cases, independent from PG.
+        let held = sqlite
+            .create_work_item(&a, "project", "HELD-1", "same")
+            .unwrap();
+        let claim = sqlite.claim_work_item(&worker, held, 1, 120).unwrap();
+        let submission = sqlite
+            .submit_work(&worker, &claim, "held", &evidence())
+            .unwrap();
+        sqlite.revoke(&a, actors[4].0).unwrap();
+        sqlite.share(&a, actors[4].0, Role::Member).unwrap();
+        assert!(matches!(
+            sqlite.approve_work(&reviewer, held, submission, 3, "stale reviewer"),
+            Err(Error::Unavailable)
+        ));
+        let reviewer = sqlite.select_scope(&sr, wa).unwrap();
+        let reviewer_control = sqlite
+            .create_work_item(&a, "project", "REVIEW-GEN", "same")
+            .unwrap();
+        let claim = sqlite
+            .claim_work_item(&worker, reviewer_control, 1, 120)
+            .unwrap();
+        let exact = sqlite
+            .submit_work(&worker, &claim, "done", &evidence())
+            .unwrap();
+        sqlite
+            .approve_work(&reviewer, reviewer_control, exact, 3, "fresh reviewer")
+            .unwrap();
+        sqlite.revoke(&a, actors[2].0).unwrap();
+        sqlite.share(&a, actors[2].0, Role::Member).unwrap();
+        assert!(matches!(
+            sqlite.approve_work(&reviewer, held, submission, 3, "stale worker"),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            sqlite.read_work_item(&a, held).unwrap().state,
+            WorkState::InReview
+        );
+        assert_eq!(sqlite.work_history(&a, held).unwrap().len(), 3);
         assert!(matches!(
             PgRepository::new(client(&f, "workboard_runtime", &f.runtime), Uuid::new_v4()),
             Err(Error::InvalidStore)
@@ -514,7 +957,65 @@ mod tests {
         let worker = pg.select_scope(&pw, wa).unwrap();
         let viewer = pg.select_scope(&pv, wa).unwrap();
         assert!(matches!(pg.select_scope(&pw, wb), Err(Error::Unavailable)));
+        let pr = pg.authenticate(actors[4].1.expose_secret()).unwrap();
+        let reviewer = pg.select_scope(&pr, wa).unwrap();
         let id = scenario!(pg, a, b, worker, viewer);
+        let (approved, approved_submission) = review_scenario!(pg, a, b, worker, viewer, reviewer);
+        let expiry_item = pg
+            .create_work_item(&a, "project", "EXPIRED-1", "same")
+            .unwrap();
+        let expired = pg.claim_work_item(&worker, expiry_item, 1, 1).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while clock().unwrap() < expired.expires_at() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fixture clock did not advance"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(matches!(
+            pg.renew_work_claim(&worker, &expired, 120),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            pg.submit_work(&worker, &expired, "expired", &evidence()),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            pg.claim_work_item(&worker, expiry_item, 2, 120)
+                .unwrap()
+                .revision(),
+            3
+        );
+        let held = pg
+            .create_work_item(&a, "project", "HELD-1", "same")
+            .unwrap();
+        let claim = pg.claim_work_item(&worker, held, 1, 120).unwrap();
+        let held_submission = pg
+            .submit_work(&worker, &claim, "held", &evidence())
+            .unwrap();
+        member_transition(&mut control, wa, actors[4].0, 0);
+        member_transition(&mut control, wa, actors[4].0, 1);
+        assert!(matches!(
+            pg.approve_work(&reviewer, held, held_submission, 3, "stale reviewer"),
+            Err(Error::Unavailable)
+        ));
+        let reviewer = pg.select_scope(&pr, wa).unwrap();
+        let reviewer_control = pg
+            .create_work_item(&a, "project", "REVIEW-GEN", "same")
+            .unwrap();
+        let claim = pg
+            .claim_work_item(&worker, reviewer_control, 1, 120)
+            .unwrap();
+        let exact = pg
+            .submit_work(&worker, &claim, "done", &evidence())
+            .unwrap();
+        pg.approve_work(&reviewer, reviewer_control, exact, 3, "fresh reviewer")
+            .unwrap();
+        let stale_item = pg
+            .create_work_item(&a, "project", "STALE-1", "same")
+            .unwrap();
+        let stale_claim = pg.claim_work_item(&worker, stale_item, 1, 120).unwrap();
         // Trusted host changes membership through the same workspace lock.
         let mut tx = control.transaction().map_err(|_| Error::Storage).unwrap();
         tx.query_one(
@@ -543,7 +1044,35 @@ mod tests {
             Err(Error::Unavailable)
         ));
         let fresh = pg.select_scope(&pw, wa).unwrap();
-        assert_eq!(pg.claim_work_item(&fresh, id, 2, 60).unwrap().revision(), 3);
+        assert!(matches!(
+            pg.renew_work_claim(&worker, &stale_claim, 120),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            pg.renew_work_claim(&fresh, &stale_claim, 120),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            pg.submit_work(&fresh, &stale_claim, "stale", &evidence()),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            pg.approve_work(&reviewer, held, held_submission, 3, "stale worker"),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            pg.read_work_item(&a, held).unwrap().state,
+            WorkState::InReview
+        );
+        assert_eq!(pg.work_history(&a, held).unwrap().len(), 3);
+        let replacement = pg.claim_work_item(&fresh, stale_item, 2, 120).unwrap();
+        assert_ne!(replacement.generation, stale_claim.generation);
+        assert!(matches!(
+            pg.submit_work(&fresh, &stale_claim, "stale", &evidence()),
+            Err(Error::Unavailable)
+        ));
+        let active = pg.claim_work_item(&fresh, id, 2, 120).unwrap();
+        assert_eq!(active.revision(), 3);
         // Distinct driver connections contend for one exact issue revision.
         let race = pg
             .create_work_item(&a, "project", "RACE-1", "same")
@@ -575,9 +1104,79 @@ mod tests {
         assert_eq!(winners, 1);
         assert_eq!(pg.work_history(&a, race).unwrap().len(), 2);
         drop(pg);
+        // Restricted runtime cannot rewrite or remove even synthetic evidence
+        // and review records. Use separate statements, not an aborted tx.
+        let mut restricted = client(&f, "workboard_runtime", &f.runtime);
+        for sql in [
+            "UPDATE workboard_pg_preview.work_submissions SET summary='changed'",
+            "DELETE FROM workboard_pg_preview.work_submissions",
+            "UPDATE workboard_pg_preview.work_approvals SET note='changed'",
+            "DELETE FROM workboard_pg_preview.work_approvals",
+        ] {
+            let err = restricted
+                .execute(sql, &[])
+                .expect_err("fixture runtime must not mutate review records");
+            assert_eq!(
+                err.code(),
+                Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+            );
+        }
+        drop(restricted);
         let mut reopened =
             PgRepository::new(client(&f, "workboard_runtime", &f.runtime), instance).unwrap();
         assert_eq!(reopened.read_work_item(&a, id).unwrap().revision, 3);
         assert_eq!(reopened.work_history(&a, id).unwrap().len(), 3);
+        assert_eq!(
+            reopened
+                .read_work_approval(&a, approved, approved_submission)
+                .unwrap()
+                .revision,
+            5
+        );
+        let renewed = reopened.renew_work_claim(&fresh, &active, 120).unwrap();
+        assert_eq!(renewed.revision(), 4);
+        assert!(matches!(
+            reopened.renew_work_claim(&fresh, &active, 120),
+            Err(Error::Unavailable)
+        ));
+        // Simulate a separate store identity on an exact cloned database. The
+        // trusted fixture creates the clone only inside its disposable cluster.
+        drop(reopened);
+        drop(control);
+        let mut root = client_database(&f, "fixture_admin", &f.admin, "postgres");
+        root.batch_execute("CREATE DATABASE workboard_other TEMPLATE workboard_contract")
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        root.batch_execute("REVOKE ALL ON DATABASE workboard_other FROM PUBLIC; GRANT CONNECT ON DATABASE workboard_other TO workboard_runtime;").map_err(|_|Error::Storage).unwrap();
+        let mut other_control = client_database(&f, "fixture_admin", &f.admin, "workboard_other");
+        let other_instance = Uuid::new_v4();
+        other_control
+            .execute(
+                "UPDATE workboard_pg_preview.preview_identity SET instance=$1",
+                &[&other_instance.to_string()],
+            )
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        let mut other = PgRepository::new(
+            client_database(&f, "workboard_runtime", &f.runtime, "workboard_other"),
+            other_instance,
+        )
+        .unwrap();
+        let other_worker = other.authenticate(actors[2].1.expose_secret()).unwrap();
+        let other_scope = other.select_scope(&other_worker, wa).unwrap();
+        assert!(matches!(
+            other.renew_work_claim(&other_scope, &renewed, 120),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            other.submit_work(&other_scope, &renewed, "wrong origin", &evidence()),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            other.read_work_item(&fresh, id),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(other.read_work_item(&other_scope, id).unwrap().revision, 4);
+        assert_eq!(other.work_history(&other_scope, id).unwrap().len(), 4);
     }
 }
