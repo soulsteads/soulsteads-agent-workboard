@@ -12,7 +12,7 @@ isolation for existing Workboard issues.
 On a supported Unix host with the repository and Rust installed:
 
 ```sh
-cargo test --locked --features workspace-preview --lib workspace_preview::tests
+cargo test --locked --features workspace-preview --lib workspace_preview
 cargo clippy --locked --all-targets --features workspace-preview -- -D warnings
 ```
 
@@ -70,9 +70,9 @@ trusted physical ancestry. The experiment only accepts the distinct filename
 `workspace-pilot.sqlite3` in that directory, not Workboard's existing default
 `workboard.sqlite3`. Creation refuses an existing file or recovery sidecar.
 Reopen checks the existing owner-private regular file, link count, SQLite
-header, explicit application ID and schema version 2, and journal mode.
-A foreign or older format (including the preceding disposable pilot version
-1) is refused; no automatic conversion or adoption.
+header, explicit application ID and schema version 3, and journal mode.
+A foreign or older format (including the preceding disposable pilot versions
+1 and 2) is refused; no automatic conversion or adoption.
 The owner and root must keep the path stable; this is not a descriptor-bound
 SQLite engine open or isolation from a hostile process running under the
 same UID. Do not point it at real state or run it over untrusted directories.
@@ -90,22 +90,56 @@ stale scopes; credentials and contexts from another store are refused.
 Unknown database and unsafe path fixtures verify refusal and untouched
 sentinel state.
 
+## Exercise the first scoped issue lifecycle
+
+The version 3 pilot adds a separate Workboard-shaped domain repository within
+the same experimental SQLite file. A verified workspace member creates a
+work item with a workspace-local project, issue key and title. Two workspaces
+can have identical project/key/title values but distinct opaque issue IDs;
+a duplicate project/key in one workspace is refused. An authorized viewer
+can inspect its own workspace's work, evidence and history but cannot write.
+
+| Step | Transaction-bound decision |
+| --- | --- |
+| Create | A member or owner creates a ready issue at revision 1 and records its scoped history event. |
+| Claim | An enrolled agent member selects the exact issue revision and takes one bounded 1–3600 second lease. An active lease is exclusive; an expired or revoked/re-granted holder can be replaced with a new generation. |
+| Renew | The exact same verified membership, issue revision, private lease generation and unexpired lease are required. Renewal advances the issue revision, so old claim objects cannot renew or submit. |
+| Submit evidence | The same current claim may submit a concise summary and 1–64 bounded reference/summary pairs. This atomically records the worker membership revision, submission ID and issue revision, removes the lease and moves the issue to in-review. Evidence references are stored as provided; this does not retrieve files or verify external effects. |
+| Approve | Another current writing principal explicitly approves the exact submission ID and issue revision. A viewer, worker reviewing itself, stale reviewer scope, mismatched submission or stale worker membership cannot approve. The experimental issue becomes approved, not production Workboard Done. |
+| Inspect | Read/list items, read submission or approval and inspect ordered history within the verified workspace only. Every history event stores the issue revision, actor and membership revision. |
+
+All changes run in one SQLite immediate transaction: membership verification,
+issue revision compare-and-set, claim/submission/approval mutation, and scoped
+history commit together. Composite foreign keys tie claims, submissions,
+approvals and their actors to the same workspace and issue. A concurrent
+claim fixture confirms exactly one winner. Other fixtures exercise expiry,
+renewal, same-name workspace isolation, unauthorized direct reads, precise
+submission review, logical revocation/re-enrollment, and reopen/readback.
+An old queued reviewer scope cannot apply a decision after re-enrollment.
+A worker membership changed after submission also holds that submission from
+approval; there is no automatic replay or recovery.
+
+This is an internal contract, not a new user entrypoint. Lease time uses the
+trusted host wall clock and the private lease object is in-process only.
+A production lease recovery/resume protocol, rejection/reopen workflow,
+workspace-specific project authorization, independently linked human/agent
+identities, and real scoped transport remain unimplemented. Distinct pilot
+principals do not prove independent human operators. A lost lease object
+requires expiry or explicit future recovery; it is not silently reconstituted.
+
 ## Work still required before a user-facing mode
 
 - Replace pilot credential admission with actual server-side bindings of
   Workboard human account sessions and enrolled agent keys, including
   expiry, credential rotation and subject revocation. Keep trusted local
   provisioning separate from any public enrollment.
-- Integrate the first real domain slice in a **separate opt-in repository**:
-  workspace-local issue creation/list/direct lookup, an atomic claim keyed
-  by workspace and issue plus current agent membership, and reviewed
-  completion by another authorized actor. Persist actor and scoped
-  membership revision with the claim/review decision; never automatically
-  replay a stale claim after re-enrollment. Use composite foreign keys and
-  scoped uniqueness to prevent joining an issue or actor from another
-  workspace. In SQLite a transaction should recheck membership and issue
-  state, atomically update claims/reviews and record the corresponding scoped
-  history row. Existing board default and its local operator remain isolated.
+- Integrate the demonstrated scoped domain lifecycle with actual Workboard
+  domain semantics and approved project/agent settings, including submission
+  artifact identity, dependencies, assignee policy, review rejection,
+  completion transitions, and explicit recovery of a held/stale submission.
+  Do not automatically reuse a prior claim or approval after membership
+  changes. Actual product integration must bind independent human/agent
+  identities, not merely distinct pilot principal IDs.
 - Before exposing any API/MCP/CLI/UI route, scope search, counts, cursors,
   history, saved queries, webhooks and background deliveries as well as
   issue/project mutation paths. A revoked agent must not acquire or complete
