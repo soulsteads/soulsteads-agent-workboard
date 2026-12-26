@@ -7,6 +7,8 @@ team and disposable data. No production database, agent credentials, or work is
 used. The demo includes a sprint, an epic, assigned work in several states,
 a leased claim, dependencies, comments, and validation evidence.
 
+## Choose a screenshot
+
 | File | View |
 | --- | --- |
 | `issue-board.png` | Complete board at a 2000px viewport |
@@ -15,6 +17,8 @@ a leased claim, dependencies, comments, and validation evidence.
 | `issue-detail.png` | A worker-owned story and its execution context |
 | `review-evidence.png` | Submitted test evidence and a recorded independent approval on the same issue |
 | `activity-feed.png` | Recent updates, evidence submissions, and handoffs |
+
+## Reproduce the real capture
 
 Regenerate from the repository root:
 
@@ -29,11 +33,13 @@ and captures each view with Chromium. It stops the server and removes the
 database when finished. Dependency versions are pinned in the script's lockfile.
 Screenshots contain the UI's real capture-time timestamps and lease countdowns.
 
-Options:
+## Customize the capture
 
 - `--binary /path/to/soulsteads-workboard`: capture another built binary.
 - `--output /tmp/workboard-shots`: save elsewhere instead of this directory.
 - `--chromium /path/to/chromium`: use an existing browser.
+
+## Read the evidence accurately
 
 The capture script checks that the expected views/data load and that the browser
 reports no application errors. For full behavior and security checks, run

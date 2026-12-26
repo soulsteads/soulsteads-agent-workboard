@@ -2,6 +2,8 @@
 
 **[Agent Workboard](../README.md)**  /  [All guides](guide.md)
 
+## Run the reproducible local checks
+
 The implementation exposes one Rust command engine through the compiled JSON CLI
 and MCP stdio server. The following checks are reproducible from the repository:
 
@@ -28,6 +30,10 @@ pinned in `Cargo.lock`. The command engine, HTTP server, CLI and MCP are Rust; t
 uses plain JavaScript and CSS. Python is used only for independent SDK and
 browser integration validation.
 
+## Coverage map
+
+Use this matrix to choose a relevant source/test entry point; it is not a claim that every release or deployment has passed these checks.
+
 | Requested capability | Authoritative implementation | Observable validation |
 | --- | --- | --- |
 | Rust end-to-end implementation | `src/model.rs`, `src/store.rs`, `src/main.rs`, `src/mcp.rs` | Locked release build, compiled CLI/MCP process tests, SDK validator against release binary |
@@ -53,6 +59,10 @@ browser integration validation.
 | Fast dependency checks | `completion_graph` / `reaches` in `src/store.rs` | `tests/cycles.rs` runs random histories of parent changes and blocking links and requires the same accept/reject decision as the original whole-board algorithm (also run against the original code to confirm the oracle); 21 writes on a 6,000-issue board are bounded |
 | Tested and validated delivery | Tests, locked SDK validator, build/lint checks and packaged skill | Commands above; installation smoke test; Git commits and remote branch equality at delivery |
 
+## What the test journeys exercise
+
+### MCP, local persistence and concurrency
+
 The official SDK validator authenticates with an assigned agent key, negotiates the protocol, validates the advertised JSON
 Schema with an independent validator, creates an epic/story/bug dependency chain,
 rejects a blocked claim, completes the dependency, claims/renews/edits/reviews/
@@ -73,6 +83,8 @@ interface, while keyed sessions derive agent identity and cannot administer keys
 test, SDK and Chromium checks; remote runner execution depends on the hosting service.
 
 
+### Browser and HTTP workflows
+
 The web validator starts the compiled server on an ephemeral loopback port with
 fully disposable data. It validates a real HTTP heartbeat using the worker's own
 key, then browser login, navigation, issue context, key failure, live updates from
@@ -80,15 +92,21 @@ a separate CLI process, literal rendering of hostile issue text, phone-width
 layout without page overflow, sign-out and revocation. Screenshots can be saved
 with `--screenshots /tmp/workboard-qa` and are also produced by CI.
 
+### Optional performance test
+
 `cargo test --release --test scale -- --ignored --nocapture` times the read paths and
 `issue_create` on a 20,000-issue board, printing milliseconds. It is not part of CI because
 timings vary by machine; `SCALE_SEARCH=1` adds search.
+
+### API and authentication coverage
 
 `tests/web.rs` exercises authenticated HTTP commands, duplicate-claim protection,
 recursive lease-secret redaction, monitoring without mutations, 205-entry cursor
 pagination, project isolation, per-agent key hashing/revocation/retirement, keyed
 CLI/MCP identity, live MCP revocation and version-1 database migration. Browser
 screenshots were inspected at 1440px and 390px widths during implementation.
+
+### Human-account browser journey
 
 The Rust loopback tests in `tests/human_auth.rs` cover offline bootstrap, signer
 and role isolation, store permissions, expiry/restart, logout, lifecycle
@@ -110,8 +128,9 @@ already-installed browser.
 
 ## Review a corrected submission
 
-As an independent reviewer following a submitted-work link, I want to see what
-the worker changed and why so I can make a decision for the exact revision.
+**Goal:** an independent reviewer can compare what the worker changed and why, then make a decision for the exact current submission revision.
+
+### Prepare the disposable board
 
 Use a disposable project with an assigned worker, an independent reviewer and
 a board observer. Submit an inventory count, request a correction with a
@@ -121,6 +140,8 @@ of a nonadjacent revision. Keep the fixture's real file bytes and a check you
 can run independently, such as an expected count for a previously missed area.
 Record the issue key, submission IDs, revision numbers and exact URLs from
 Workboard before testing.
+
+### Exercise the reviewer workflow
 
 | Action | Expected result |
 | --- | --- |
@@ -133,6 +154,8 @@ Workboard before testing.
 | At 320 CSS pixels, use Enter to send a review, drop the response after acceptance, and read back the owning service. Use Enter on the still-focused action to retry the same decision. Repeat with a delayed receipt while deliberately moving focus to the earlier-submission picker. | The unknown result keeps the action focused and its draft intact. A successful same-tab retry focuses **Independent review** for the exact submission. The delayed result leaves the picker focused when the reviewer has moved there. |
 | After a lost acknowledgement, use keyboard **Reload issue**. Decline discarding the draft, then repeat and confirm. | Declining keeps the draft and reload control focused. Confirming reads the owning service without another decision request, and focuses the matching **Independent review** heading. A reload response that arrives after opening another issue leaves the new issue and its focus in place. |
 | On an exact submission link, use **Move to** and keyboard **Update status** to reopen after requested changes. On a later approved submission close the issue the same way. | Reopening focuses **Earlier submission**, keeps the exact archived link, and shows the live issue status. Closing focuses **Independent review** for the exact approval with the current **Done** status. Tab continues from that result. |
+
+### Verify the persisted result
 
 Read the final issue and audit events with a separate CLI or authenticated MCP
 client. Confirm that exactly one accepted review references the corrected
@@ -147,9 +170,9 @@ keyboard focus, phone reflow and interruption.
 
 ## Triage open handoffs
 
-As a workboard operator, I want to see all open handoffs in my project and
-narrow them to the sprint and responsibility I am handling. I want to return
-to that view after checking an issue or following a dependency.
+**Goal:** an operator can find open handoffs by project, sprint and responsibility, then return to the same view after following an issue or dependency.
+
+### Prepare the handoff scenarios
 
 Use two disposable projects with distinct sprints, two agents and a board
 observer. Add an independently reviewable submission, another submission by
@@ -164,6 +187,8 @@ at least one handoff outside the selected sprint.
 | Open the exact review from the filtered list. Go Back, choose another project, and go Forward. Reopen the bookmark and follow a dependency into the other project. | Forward restores the original project, filters and exact submission. The cross-project dependency opens with the other project’s unfiltered handoffs. Going Back restores the original scope. |
 | Open a bookmark for **I can review** or **My assignments** as another agent, then as an observer. | Agent-relative choices resolve against the current signed-in identity. An observer sees a clear recovery message and can reset to read-only handoffs. |
 | Let a live short claim expire and filter on **Expired claims**. Interrupt the overview connection and reconnect. | The expired claim identifies the last recorded owner, no current worker and an eligible next agent. The disconnected view labels its last received data and preserves the selection after reconnect. A separate Workboard read confirms that viewing the list did not change the claim. |
+
+### Verify navigation and history
 
 The attention URL saves sprint, reason, owner scope and sort for the project.
 The same URL can be bookmarked or shared. It stores role-relative choices

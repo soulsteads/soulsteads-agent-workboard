@@ -9,11 +9,15 @@ No registry account or host language toolchain is required; the build pulls
 public base images. Use `engine=podman` in place of `engine=docker` for all
 commands below.
 
+## Before building
+
 For the loopback-only port mapping in this guide, use Docker Engine 28.0.0 or
 newer, or Podman. With Docker, check the server version using `docker version`.
 Do not use older Docker Engine versions for this recipe: a port published to
 `127.0.0.1` is not guaranteed to stay on the host. See Docker’s
 [port-publishing guidance](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
+
+## Build the image and prepare storage
 
 ```sh
 engine=docker                   # or: engine=podman
@@ -51,17 +55,19 @@ wb run '{"op":"project_list"}'
 curl -fsS http://127.0.0.1:7878/ -o /dev/null
 ```
 
+### Sign in and verify the board
+
 The wildcard bind is confined to the container's network; the published host
 port is loopback-only. Keep the container on a network with only trusted peers.
 The dashboard and API require a scoped worker key for data access. Follow the
-[key step](../README.md#3-issue-a-key-and-open-the-dashboard), using `wb run` in
+[key step](demo.md#3-issue-a-key-and-open-the-dashboard), using `wb run` in
 place of `soulsteads-workboard run` and the worker ID you registered. Handle the one-time
 key output privately. Open <http://127.0.0.1:7878/> and use the key to inspect
 the intended board. Use HTTPS with a trusted reverse proxy beyond localhost;
 do not publish the raw API to the network.
 
 Filesystem access to the volume is trusted operator access. Remote agents
-should use the [authenticated HTTP API](../README.md#http-api), not a copy of
+should use the [authenticated HTTP API](board-reference.md#http-api), not a copy of
 the SQLite database. For MCP on the same host, the `wb` wrapper needs `-i`
 immediately after `run` (no `-t`), `-e WORKBOARD_API_KEY` passed from the
 client's private environment, and `mcp` as the Workboard command.
@@ -69,7 +75,7 @@ client's private environment, and `mcp` as the Workboard command.
 ## Retain state
 
 Before upgrading, stop the service and any local writers, then follow
-[Running and operating the board](../README.md#running-and-operating-the-board). Preserve the whole
+[Running and operating the board](board-reference.md#running-and-operating-the-board). Preserve the whole
 volume or take a consistent SQLite backup, and keep the previous image and a
 compatible snapshot for rollback. Reuse the same volume when replacing the
 container; do not delete it as part of a normal upgrade.
