@@ -1632,3 +1632,6 @@ mod tests {
         held_lock_revocation(&f, instance, wa, actors[4].0, reviewer);
     }
 }
+
+#[cfg(all(test, feature = "postgres-tls-preview"))]
+mod tls_fixture;

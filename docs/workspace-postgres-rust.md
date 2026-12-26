@@ -158,26 +158,71 @@ license requirements, native platform tests and packaging before distributing
 this feature; do not waive that gate.
 
 
-## Next: verified TLS qualification (not implemented)
+## Verified TLS transport fixture
 
-The current `NoTls` connection is fixture-local only. The next separate
-candidate should use the official rust-postgres `postgres-native-tls` adapter
-with an explicit approved certificate authority and hostname, `SslMode::Require`,
-no plaintext fallback, no default trust roots, and channel-binding-required
-SCRAM where qualified. Exact candidate archives `postgres-native-tls 0.5.3`
-and `native-tls 0.2.18` were retrieved from the official registry and matched
-index checksums `fef4de47bb81477e0c3deaf153a1b10ae176484713ff1640969f4cb96b653ebc`
+A separate nondefault `postgres-tls-preview` feature enables a **test-only**
+transport qualification. No production connection constructor, DSN, service,
+route or installation is activated. The regular workspace preview fixture
+still uses `NoTls` only for its own private loopback database. No production
+connection may use that test path.
+
+Build the TLS fixture's library test executable, then use the executable
+path printed by Cargo and trusted matching PostgreSQL/OpenSSL binaries:
+
+```bash
+cargo test --locked --features postgres-tls-preview --lib --no-run
+python3 -B scripts/qualify_workspace_postgres_tls.py \
+  --bin-dir /path/to/trusted/postgresql/bin \
+  --share-dir /path/to/matching/postgresql/share \
+  --rust-test-binary /path/to/printed/agent_workboard-test-executable \
+  --openssl-bin /path/to/trusted/openssl \
+  --confirm-disposable-fixture
+```
+
+The fixture generates its own private lab CA, an unrelated CA, a valid leaf
+with a fixed synthetic DNS SAN and loopback IP SAN, and an expired leaf
+signed by the first CA. The database starts only on its private loopback
+port and supports `hostssl` SCRAM, with `hostnossl` explicitly rejected.
+Administrative fixture bootstrap uses libpq `verify-full` with the generated
+CA and required channel binding; it never downgrades to plaintext or ignores
+an invalid certificate. The Rust connection uses `SslMode::Require`,
+`ChannelBinding::Require`, TLS 1.2+ and the native adapter with built-in roots
+disabled, only the fixture CA added, and certificate and hostname verification
+left enabled. The synthetic DNS name is used for certificate identity, but a
+fixed loopback host address controls the actual network connection.
+
+The allowed path opens the real typed repository, checks the actual PostgreSQL
+TLS session, authenticates the synthetic owner and worker and executes an
+issue/claim/submission/independent approval lifecycle. The negative controls
+try a wrong CA, wrong hostname and a deliberate test-only plaintext attempt;
+none may construct a repository. A positive control reconnects and verifies
+unchanged history. The fixture then stops its own cluster, presents the
+expired leaf, confirms actual certificate expiry via strict OpenSSL
+verification, and checks that Rust also refuses it. It restores the valid leaf
+and verifies the same repository history through a fresh TLS connection.
+
+All keys and secrets are synthetic, stored in the private fixture, never
+passed in process arguments or printed, and removed after confirmed cluster
+shutdown. No external DNS, trust store modification, existing database,
+provider, host service, certificate exception or live TLS connection is used.
+
+The exact optional `postgres-native-tls 0.5.3` and `native-tls 0.2.18` archives
+matched the official registry index SHA-256 values respectively
+`fef4de47bb81477e0c3deaf153a1b10ae176484713ff1640969f4cb96b653ebc`
 and `465500e14ea162429d264d44189adc38b199b62b1c21eea9f69e4b73cb03bbf2`;
-both contain MIT/Apache-2.0 texts. The adapter forwards TLS server-end-point
-channel binding; the native TLS builder exposes explicit trust-root selection.
-These packages are not added by this draft. Their complete optional
-transitive license/packaging and platform-specific trust behavior need
-qualification before distribution.
+both contain MIT/Apache-2.0 license texts. The adapter forwards TLS
+server-end-point channel binding; the OpenSSL trust backend excludes the
+built-in root store, and the macOS Security Framework backend selects anchor
+certificates only. The native platform behavior still requires actual Mac
+qualification. Added registry archive checksums and license texts, and default
+native dependency graphs, are qualification gates rather than a claim of
+completed optional package licensing. Linux system OpenSSL and macOS framework
+distribution and provenance requirements remain part of optional packaging
+qualification, including the prior Apple `objc2` notices blocker. No optional
+binary is published.
 
-In a disposable PostgreSQL TLS-only fixture use a generated private CA and
-leaf certificate with an explicit synthetic DNS SAN, fixed loopback address,
-SCRAM and no public listener. Qualify current typed reads/writes only after
-verified TLS and actual channel binding, then independently refuse a wrong
-CA, wrong hostname, expired certificate and plaintext attempt without
-admitting any repository operation. Do not reuse system/user trust stores,
-real keys, production DSNs, or disable certificate/hostname verification.
+A real remote adapter still needs explicit host admission, private configured
+CA ownership/rotation, timeout and outage policy, authenticated role
+provisioning, native platform and package qualification, and a separately
+reviewed production repository constructor. The fixture is not a deployment
+configuration or permission to connect to live infrastructure.

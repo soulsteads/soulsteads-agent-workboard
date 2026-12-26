@@ -17,6 +17,8 @@ path = "src/main.rs"
 workspace-preview = []
 # Internal PostgreSQL driver preview; no product listener or DSN setup.
 postgres-preview = ["workspace-preview", "dep:postgres"]
+# Fixture-only verified TLS transport; not a deployment feature.
+postgres-tls-preview = ["postgres-preview", "dep:postgres-native-tls", "dep:native-tls"]
 
 [dependencies]
 argon2 = "0.5.3"
@@ -31,6 +33,8 @@ hmac = "0.12"
 rmcp = { version = "=3.14.0", default-features = false }
 rusqlite = { version = "0.38", features = ["bundled"] }
 postgres = { version = "=0.19.15", default-features = false, optional = true }
+postgres-native-tls = { version = "=0.5.3", default-features = false, features = ["runtime"], optional = true }
+native-tls = { version = "=0.2.18", default-features = false, optional = true }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
