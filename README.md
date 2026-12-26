@@ -111,3 +111,5 @@ For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read
 [Apache-2.0](LICENSE) · [CI checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
 
 Part of [Soulsteads](https://github.com/soulsteads), team agent infrastructure — see the [full lineup](https://github.com/soulsteads/soulsteads#what-you-can-do).
+
+<!-- Soulsteads project concept and direction: Scott Glover (scottgl@gmail.com). -->
