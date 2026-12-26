@@ -19,13 +19,14 @@ use std::{
     about = "Keep agent work visible and actionable. Issue coordination for agents; JSON on stdout, diagnostics on stderr. See docs/operations.md."
 )]
 struct Args {
-    #[arg(
-        long,
-        env = "WORKBOARD_DB",
-        default_value = "workboard.sqlite3",
-        global = true
-    )]
-    db: PathBuf,
+    /// SQLite board state (default: ~/.soulsteads/workboard/workboard.sqlite3;
+    /// system-service installation: /var/lib/soulsteads/workboard/workboard.sqlite3).
+    #[arg(long, env = "WORKBOARD_DB", global = true)]
+    db: Option<PathBuf>,
+    /// Apply the private user-default checks to a pinned absolute default path.
+    /// Used by generated user service units and the bootstrap installer.
+    #[arg(long, global = true, requires = "db")]
+    private_default_db: bool,
     #[arg(long, env = "WORKBOARD_ACTOR", default_value = "agent", global = true)]
     actor: String,
     /// Authenticate as the key's agent (overrides --actor); prefer the env var.
@@ -93,6 +94,84 @@ enum ServiceCommand {
 }
 
 const UNIT_NAME: &str = "soulsteads-workboard.service";
+const SYSTEM_DATABASE: &str = "/var/lib/soulsteads/workboard/workboard.sqlite3";
+
+fn default_user_database() -> Result<PathBuf, serde_json::Value> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| invalid("HOME is required for the default Workboard database"))?;
+    if !home.is_absolute() {
+        return Err(invalid("HOME must be an absolute path"));
+    }
+    Ok(home.join(".soulsteads/workboard/workboard.sqlite3"))
+}
+
+// Only the implicit user database creates directories. Explicit paths retain
+// their existing semantics. Refuse links, unsafe directories and non-owned
+// state; never silently redirect to an older database.
+fn prepare_user_database(database: &Path, provision: bool) -> Result<(), serde_json::Value> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let parent = database
+        .parent()
+        .ok_or_else(|| invalid("missing database parent"))?;
+    let suite = parent
+        .parent()
+        .ok_or_else(|| invalid("missing Soulsteads directory"))?;
+    let home = suite.parent().ok_or_else(|| invalid("missing HOME"))?;
+    if !database.is_absolute()
+        || database.file_name().and_then(|n| n.to_str()) != Some("workboard.sqlite3")
+        || parent.file_name().and_then(|n| n.to_str()) != Some("workboard")
+        || suite.file_name().and_then(|n| n.to_str()) != Some(".soulsteads")
+    {
+        return Err(invalid(
+            "private default database must be an absolute .soulsteads/workboard/workboard.sqlite3 path",
+        ));
+    }
+    let uid = unsafe { libc::geteuid() };
+    if uid == 0 {
+        return Err(invalid(
+            "use an explicit --db path for root or system operation",
+        ));
+    }
+    for (directory, create) in [(home, false), (suite, true), (parent, true)] {
+        if create && provision {
+            match fs::DirBuilder::new().mode(0o700).create(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        let meta = match fs::symlink_metadata(directory) {
+            Ok(meta) => meta,
+            Err(error) if create && !provision && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            Err(error) => return Err(io_error(error)),
+        };
+        if !meta.file_type().is_dir()
+            || meta.uid() != uid
+            || meta.mode() & 0o022 != 0
+            || (directory != home && meta.mode() & 0o077 != 0)
+        {
+            return Err(invalid(format!(
+                "unsafe default Workboard directory {}",
+                directory.display()
+            )));
+        }
+    }
+    match fs::symlink_metadata(database) {
+        Ok(meta) if meta.file_type().is_file() && meta.uid() == uid && meta.mode() & 0o077 == 0 => {
+        }
+        Ok(_) => {
+            return Err(invalid(
+                "default Workboard database must be a private regular file owned by the user",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(error)),
+    }
+    Ok(())
+}
 
 fn invalid(message: impl Into<String>) -> serde_json::Value {
     json!({"code":"invalid","message":message.into()})
@@ -171,6 +250,7 @@ fn rendered_unit(
     database: &Path,
     actor: &str,
     system_user: Option<&str>,
+    private_default: bool,
 ) -> Result<String, serde_json::Value> {
     let executable = executable
         .to_str()
@@ -187,16 +267,12 @@ fn rendered_unit(
         unit.push('\n');
     }
     unit.push_str("UMask=0077\nRestart=on-failure\nRestartSec=5s\nExecStart=");
-    for argument in [
-        executable,
-        "--db",
-        database,
-        "--actor",
-        actor,
-        "web",
-        "--listen",
-        "127.0.0.1:7878",
-    ] {
+    let mut arguments = vec![executable, "--db", database];
+    if private_default {
+        arguments.push("--private-default-db");
+    }
+    arguments.extend(["--actor", actor, "web", "--listen", "127.0.0.1:7878"]);
+    for argument in arguments {
         unit.push_str(&systemd_argument(argument));
         unit.push(' ');
     }
@@ -232,6 +308,7 @@ fn write_new_unit(path: &Path, unit: &str) -> Result<(), serde_json::Value> {
 
 fn install_service(
     database: &Path,
+    private_default: bool,
     actor: &str,
     user: bool,
     system: bool,
@@ -264,7 +341,17 @@ fn install_service(
         }
         (user_unit_directory()?.join(UNIT_NAME), None)
     };
-    let unit = rendered_unit(&executable, database, actor, system_user)?;
+    if system && private_default {
+        return Err(invalid(
+            "private default database is only for a user service",
+        ));
+    }
+    if private_default && !dry_run {
+        // Validate without provisioning: the service will create missing private
+        // directories only when it actually starts.
+        prepare_user_database(database, false)?;
+    }
+    let unit = rendered_unit(&executable, database, actor, system_user, private_default)?;
     if dry_run {
         print!("{unit}");
         return Ok(());
@@ -400,8 +487,15 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             },
     } = args.mode
     {
+        let private_default = args.private_default_db || (args.db.is_none() && !system);
+        let database = match args.db {
+            Some(path) => path,
+            None if system => PathBuf::from(SYSTEM_DATABASE),
+            None => default_user_database()?,
+        };
         return install_service(
-            &args.db,
+            &database,
+            private_default,
             &args.actor,
             user,
             system,
@@ -409,13 +503,39 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             dry_run,
         );
     }
-    if matches!(args.mode, Mode::Setup) {
-        return setup(&args.db, args.api_key.as_deref());
-    }
     if let Mode::Accounts(command) = args.mode {
         return command.run(args.human_auth_dir.as_deref(), args.api_key.is_some());
     }
-    let mut store = match Store::open(&args.db) {
+    let private_default = args.private_default_db || args.db.is_none();
+    let database = match args.db {
+        Some(path) => path,
+        None => default_user_database().map_err(|error| {
+            if matches!(args.mode, Mode::Mcp) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            error
+        })?,
+    };
+    if private_default {
+        if matches!(args.mode, Mode::Setup) && args.api_key.is_some() {
+            return setup(&database, args.api_key.as_deref());
+        }
+        prepare_user_database(&database, true).map_err(|error| {
+            if matches!(args.mode, Mode::Mcp) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            error
+        })?;
+        // SQLite may create the board and journal files with process umask.
+        // The default data location is always private, including new files.
+        unsafe { libc::umask(0o077) };
+    }
+    if matches!(args.mode, Mode::Setup) {
+        return setup(&database, args.api_key.as_deref());
+    }
+    let mut store = match Store::open(&database) {
         Ok(store) => store,
         Err(e) => {
             if matches!(args.mode, Mode::Mcp) {

@@ -12,6 +12,8 @@ fn output(dir: &TempDir, args: &[&str]) -> std::process::Output {
     Command::new(binary())
         .args(args)
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("HOME", dir.path())
+        .env_remove("WORKBOARD_DB")
         .output()
         .unwrap()
 }
@@ -32,6 +34,7 @@ fn service_install_dry_run_renders_a_loopback_unit_without_creating_a_database()
     assert!(preview.contains("[Service]\nType=simple\n"));
     assert!(preview.contains("\"web\" \"--listen\" \"127.0.0.1:7878\"\n"));
     assert!(preview.contains("state with spaces%%$${FIXTURE}.sqlite3"));
+    assert!(!preview.contains("--private-default-db"));
     assert!(preview.contains("\""));
     assert!(!Path::new(database).exists());
     assert!(!dir.path().join("config").exists());
@@ -148,4 +151,151 @@ fn version_uses_the_shipped_executable_name() {
             .unwrap()
             .starts_with("soulsteads-workboard ")
     );
+}
+
+#[test]
+fn service_preview_defaults_to_private_user_data_without_writing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = output(&dir, &["service", "install", "--user", "--dry-run"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let preview = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        preview.contains(
+            dir.path()
+                .join(".soulsteads/workboard/workboard.sqlite3")
+                .to_str()
+                .unwrap()
+        )
+    );
+    assert!(preview.contains("--private-default-db"));
+    assert!(!dir.path().join(".soulsteads").exists());
+    assert!(!dir.path().join("config").exists());
+}
+
+#[test]
+fn system_preview_defaults_to_system_data_not_etc_or_home() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let account = unsafe { libc::getpwuid(libc::geteuid()) };
+    assert!(!account.is_null());
+    let user = unsafe { std::ffi::CStr::from_ptr((*account).pw_name) }
+        .to_str()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = output(
+        &dir,
+        &[
+            "service",
+            "install",
+            "--system",
+            "--run-as",
+            user,
+            "--dry-run",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let preview = String::from_utf8(out.stdout).unwrap();
+    assert!(preview.contains("/var/lib/soulsteads/workboard/workboard.sqlite3"));
+    assert!(preview.contains(&format!("User={user}")));
+    assert!(!dir.path().join(".soulsteads").exists());
+    assert!(!dir.path().join("config").exists());
+}
+
+#[test]
+fn implicit_user_service_checks_default_path_at_install_and_launch() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Stdio;
+
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let suite = dir.path().join(".soulsteads");
+    let board = suite.join("workboard");
+    let database = board.join("workboard.sqlite3");
+    let outside = tempfile::tempdir().unwrap();
+    let alternate = outside.path().join("workboard.sqlite3");
+    assert!(
+        output(&dir, &["--db", alternate.to_str().unwrap(), "setup"])
+            .status
+            .success()
+    );
+    let original = std::fs::read(&alternate).unwrap();
+    symlink(outside.path(), &suite).unwrap();
+    let rejected = output(&dir, &["service", "install", "--user"]);
+    assert!(!rejected.status.success());
+    assert!(!dir.path().join("config").exists());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    std::fs::remove_file(&suite).unwrap();
+
+    let installed = output(&dir, &["service", "install", "--user"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stdout)
+    );
+    assert!(!suite.exists());
+    let unit = std::fs::read_to_string(
+        dir.path()
+            .join("config/systemd/user/soulsteads-workboard.service"),
+    )
+    .unwrap();
+    let exec = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))
+        .unwrap();
+    let args: Vec<_> = exec.trim_matches('"').split("\" \"").collect();
+    assert!(args.contains(&"--private-default-db"));
+    assert!(args.contains(&database.to_str().unwrap()));
+    let launch = || {
+        let mut child = Command::new(binary())
+            .args(&args[1..])
+            .env("HOME", dir.path())
+            // A later service environment must not override the pinned path.
+            .env("WORKBOARD_DB", &alternate)
+            .env_remove("WORKBOARD_API_KEY")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if child.try_wait().unwrap().is_some() {
+                let out = child.wait_with_output().unwrap();
+                assert!(!out.status.success());
+                assert!(String::from_utf8_lossy(&out.stdout).contains("default Workboard"));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.kill().unwrap();
+        let _ = child.wait();
+        panic!("unsafe default service unexpectedly kept running");
+    };
+    symlink(outside.path(), &suite).unwrap();
+    launch();
+    std::fs::remove_file(&suite).unwrap();
+    std::fs::create_dir(&suite).unwrap();
+    std::fs::set_permissions(&suite, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(&board).unwrap();
+    std::fs::set_permissions(&board, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&alternate, &database).unwrap();
+    launch();
+    std::fs::remove_file(&database).unwrap();
+    std::fs::copy(&alternate, &database).unwrap();
+    std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o644)).unwrap();
+    launch();
+    assert_eq!(std::fs::read(&database).unwrap(), original);
+    assert_eq!(std::fs::read(&alternate).unwrap(), original);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    let explicit = output(&dir, &["--db", database.to_str().unwrap(), "setup"]);
+    assert!(explicit.status.success());
 }

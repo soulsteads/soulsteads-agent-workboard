@@ -41,7 +41,41 @@ STUB
 chmod 700 "$tmp/bin/systemctl"
 export PATH="$tmp/bin:$PATH"
 export HOME="$tmp" XDG_CONFIG_HOME="$tmp/config" WORKBOARD_BIN="$binary"
-unset WORKBOARD_API_KEY
+unset WORKBOARD_API_KEY WORKBOARD_DB
+
+# Planning remains write-free, and the shell's implicit database matches the
+# newly installed CLI. Explicit environment/argument selections still win.
+plan=$(bash "$installer")
+grep -Fxq "Database: $HOME/.soulsteads/workboard/workboard.sqlite3" <<<"$plan"
+[[ ! -e $HOME/.soulsteads ]]
+plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer")
+grep -Fxq "Database: $tmp/from-env.sqlite3" <<<"$plan"
+plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer" --db "$tmp/from-flag.sqlite3")
+grep -Fxq "Database: $tmp/from-flag.sqlite3" <<<"$plan"
+[[ ! -e $HOME/.soulsteads && ! -e $tmp/from-env.sqlite3 && ! -e $tmp/from-flag.sqlite3 ]]
+
+# Existing implicit DB must be private before invoking any CLI or service.
+mkdir -m 700 "$HOME/.soulsteads" "$HOME/.soulsteads/workboard"
+default="$HOME/.soulsteads/workboard/workboard.sqlite3"
+"$binary" --db "$tmp/alternate.sqlite3" setup >/dev/null
+cp "$tmp/alternate.sqlite3" "$tmp/alternate.before"
+ln -s "$tmp/alternate.sqlite3" "$default"
+if bash "$installer" --start >"$tmp/refused.log" 2>&1; then
+    echo 'Default database symlink accepted' >&2; exit 1
+fi
+grep -Fq 'not a symlink' "$tmp/refused.log"
+rm "$default"
+cp "$tmp/alternate.sqlite3" "$default"
+chmod 644 "$default"
+if bash "$installer" --start >"$tmp/refused.log" 2>&1; then
+    echo 'Non-private default database accepted' >&2; exit 1
+fi
+grep -Fq 'private regular file owned by the user' "$tmp/refused.log"
+cmp "$tmp/alternate.before" "$tmp/alternate.sqlite3"
+cmp "$tmp/alternate.before" "$default"
+[[ ! -e $XDG_CONFIG_HOME ]]
+rm "$default"
+rmdir "$HOME/.soulsteads/workboard" "$HOME/.soulsteads"
 
 for db in board other; do
     "$binary" --db "$tmp/$db.sqlite3" setup >/dev/null
@@ -115,4 +149,23 @@ if install_service "$pending" >"$tmp/install.log" 2>&1; then
 fi
 [[ -f $XDG_CONFIG_HOME/enabled ]]
 ! grep -E '^(stop|enable)$' "$XDG_CONFIG_HOME/manager.log" || exit 1
-echo 'Readiness and enablement verified for healthy, failed-new, and existing services'
+kill "$server"
+wait "$server" 2>/dev/null || true
+server=
+
+# A healthy generated default unit retains the private default marker.
+export XDG_CONFIG_HOME="$tmp/default-config"
+"$binary" setup >/dev/null
+"$binary" --db "$default" --private-default-db --actor local-owner web --listen 127.0.0.1:7878 >"$tmp/server.log" 2>&1 &
+server=$!
+for (( attempt=0; attempt<25; attempt++ )); do
+    if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1; then
+        break
+    fi
+    sleep .2
+done
+WORKBOARD_TEST_MAINPID=$server bash "$installer" --install-service >"$tmp/default-install.log" 2>&1 ||
+    { cat "$tmp/default-install.log" >&2; exit 1; }
+grep -Fq 'Workboard is ready: http://127.0.0.1:7878' "$tmp/default-install.log"
+grep -Fq -- '"--private-default-db"' "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
+echo 'Readiness and enablement verified for healthy explicit/default, failed-new, and existing services'
