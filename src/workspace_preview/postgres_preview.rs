@@ -198,6 +198,15 @@ impl PgRepository {
             builder = builder
                 .isolation_level(IsolationLevel::RepeatableRead)
                 .read_only(true);
+        } else {
+            // The marker is read before waiting on the workspace lock. A
+            // repeatable-read session default could retain a pre-revoke
+            // snapshot after the lock is obtained. Explicit Read Committed
+            // makes the following membership check see the lock holder's
+            // committed changes, regardless of server/session default.
+            builder = builder
+                .isolation_level(IsolationLevel::ReadCommitted)
+                .read_only(false);
         }
         let mut tx = builder.start()?;
         tx.batch_execute("SET LOCAL search_path=pg_catalog,workboard_pg_preview; SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='8s'")?;
@@ -769,6 +778,81 @@ mod tests {
         assert_eq!(tx.execute("UPDATE memberships SET active=$1,revision=revision+1 WHERE workspace_id=$2 AND principal_id=$3", &[&active,&workspace.as_text(),&principal.as_text()]).map_err(|_|Error::Storage).unwrap(),1);
         tx.commit().map_err(|_| Error::Storage).unwrap();
     }
+    // Deliberately change the writer session default to Repeatable Read.
+    // Actual lock wait proves the write starts before the trusted host revoke
+    // commits. A current-membership refusal, not incidental SQL failure,
+    // is required after the workspace lock is acquired.
+    fn held_lock_revocation(
+        f: &Fixture,
+        instance: Uuid,
+        workspace: WorkspaceId,
+        subject: PrincipalId,
+        scope: PgScope,
+    ) {
+        let mut writer = client(f, "workboard_runtime", &f.runtime);
+        writer
+            .batch_execute("SET default_transaction_isolation='repeatable read'")
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        assert_eq!(
+            writer
+                .query_one("SHOW default_transaction_isolation", &[])
+                .map_err(|_| Error::Storage)
+                .unwrap()
+                .get::<_, String>(0),
+            "repeatable read"
+        );
+        let pid: i32 = writer
+            .query_one("SELECT pg_backend_pid()", &[])
+            .map_err(|_| Error::Storage)
+            .unwrap()
+            .get(0);
+        let mut writer = PgRepository::new(writer, instance).unwrap();
+        let mut control = client(f, "fixture_admin", &f.admin);
+        control
+            .batch_execute("SET search_path=pg_catalog,workboard_pg_preview")
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        let mut tx = control.transaction().map_err(|_| Error::Storage).unwrap();
+        tx.query_one(
+            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))",
+            &[&workspace.as_text()],
+        )
+        .map_err(|_| Error::Storage)
+        .unwrap();
+        assert_eq!(tx.execute("UPDATE memberships SET active=0,revision=revision+1 WHERE workspace_id=$1 AND principal_id=$2", &[&workspace.as_text(),&subject.as_text()]).map_err(|_|Error::Storage).unwrap(),1);
+        let result = std::thread::scope(|threads| {
+            let worker = threads.spawn(move || {
+                writer.create_work_item(&scope, "project", "ISOLATION-RACE", "same")
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let waited = loop {
+                let blocked:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted)", &[&pid]).map_err(|_|Error::Storage).unwrap().get(0);
+                if blocked {
+                    break true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            tx.commit().map_err(|_| Error::Storage).unwrap();
+            let result = worker.join().unwrap();
+            assert!(waited, "writer did not wait on actual advisory lock");
+            result
+        });
+        // The red control is distinct from a generic driver/storage failure.
+        match result {
+            Err(Error::Unavailable) => {
+                println!("PASS: held-lock revoke rejected with current membership")
+            }
+            Ok(_) => panic!("ISOLATION_RED_STALE_WRITE_ADMITTED"),
+            Err(Error::Storage) => panic!("ISOLATION_RED_STORAGE_INSTEAD_OF_CURRENT_DENIAL"),
+            Err(_) => panic!("ISOLATION_RED_WRONG_ERROR"),
+        };
+        let count:i64=control.query_one("SELECT count(*) FROM work_items WHERE workspace_id=$1 AND issue_key='ISOLATION-RACE'", &[&workspace.as_text()]).map_err(|_|Error::Storage).unwrap().get(0);
+        assert_eq!(count, 0);
+    }
     #[test]
     #[ignore = "requires confirmed disposable cluster via scripts/qualify_workspace_postgres_rust.py"]
     fn real_sqlite_and_postgres() {
@@ -1178,5 +1262,6 @@ mod tests {
         ));
         assert_eq!(other.read_work_item(&other_scope, id).unwrap().revision, 4);
         assert_eq!(other.work_history(&other_scope, id).unwrap().len(), 4);
+        held_lock_revocation(&f, instance, wa, actors[4].0, reviewer);
     }
 }

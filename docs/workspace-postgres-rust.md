@@ -33,8 +33,11 @@ remain separate; their Python reference coverage is not product proof.
 
 Each operation verifies the expected database marker and current principal
 and membership revision. Read operations use repeatable-read snapshots. A
-write takes the transaction-scoped workspace lock, rechecks authority, then
-changes the issue and history atomically. The trusted fixture's membership
+write explicitly uses Read Committed, takes the transaction-scoped workspace
+lock, rechecks authority, then changes the issue and history atomically.
+This must not inherit a Repeatable Read session default: the marker read
+precedes acquisition of the workspace lock, and its earlier snapshot could
+otherwise hide a membership revoke committed by the lock holder. The trusted fixture's membership
 changes use the same lock. The runtime role cannot edit membership, create
 schema objects, or access the unrelated sibling schema. This is application
 workspace scoping, not PostgreSQL row-level security or a hostile database
@@ -67,8 +70,9 @@ same-name items, revision CAS, expiry and replacement, renewal, invalid or
 oversized evidence, exact submission readback, independent approval, foreign
 scope and wrong-submission denial, and ordered history. It independently
 checks stale worker and reviewer membership generations against both engines.
-PostgreSQL-specific assertions exercise marker mismatch, simultaneous claims
-from independent driver connections, immutable evidence/approval database
+PostgreSQL-specific assertions exercise marker mismatch, a real held-lock
+membership revoke even with a Repeatable Read session default, simultaneous
+claims from independent driver connections, immutable evidence/approval database
 privileges, retained readback after reconnect, and a separate disposable
 logical database cloned within the same private cluster with identical rows
 but a fresh marker (foreign lease and scope must be denied). No original
