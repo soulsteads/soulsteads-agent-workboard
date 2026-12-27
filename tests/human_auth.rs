@@ -4,7 +4,7 @@ use std::{
     fs::{self, Permissions},
     io::{BufRead, BufReader, Write},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -15,27 +15,9 @@ const VIEWER: &str = "Synthetic viewer phrase only";
 const COOKIE: &str = "__Host-workboard-human";
 const BINDING: &str = "X-Workboard-Session-Binding";
 
-fn disposable_root() -> tempfile::TempDir {
-    let temp = std::env::temp_dir().canonicalize().unwrap();
-    let uid = unsafe { libc::geteuid() };
-    let trusted = temp.ancestors().all(|ancestor| {
-        let info = ancestor.metadata().unwrap();
-        (info.uid() == uid || info.uid() == 0) && info.mode() & 0o022 == 0
-    });
-    // Default /tmp on Unix is world-writable, so use a disposable directory
-    // under HOME for runners without a trusted temporary root.
-    let parent = if trusted {
-        temp
-    } else {
-        PathBuf::from(std::env::var_os("HOME").unwrap())
-            .canonicalize()
-            .unwrap()
-    };
-    tempfile::Builder::new()
-        .prefix("wb-human-")
-        .tempdir_in(parent)
-        .unwrap()
-}
+#[path = "../src/test_support.rs"]
+mod test_support;
+use test_support::private_dir as disposable_root;
 
 struct Server(Child);
 impl Drop for Server {

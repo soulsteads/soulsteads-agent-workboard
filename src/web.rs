@@ -860,7 +860,7 @@ mod admin_tests {
         const PASSWORD: &str = "synthetic operator password";
         const HOST: &str = "127.0.0.1:9012";
         const ORIGIN: &str = "http://127.0.0.1:9012";
-        let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        let dir = crate::test_support::private_dir();
         let account_dir = dir.path().join("humans");
         std::fs::DirBuilder::new()
             .mode(0o700)

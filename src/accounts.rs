@@ -788,12 +788,7 @@ fn check_admin(conn: &Connection, username: &str, password: &str) -> Result<(), 
 mod enrollment_tests {
     use super::*;
 
-    fn private_dir() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in(std::env::current_dir().unwrap())
-            .unwrap()
-    }
+    use crate::test_support::private_dir;
 
     #[test]
     fn explicit_pending_store_reissue_and_completion_preserve_existing_roles() {

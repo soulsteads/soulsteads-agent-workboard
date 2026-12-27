@@ -1,4 +1,6 @@
 #![cfg(feature = "human-project-reader-preview")]
+#[path = "../src/test_support.rs"]
+mod test_support;
 use agent_workboard::accounts::project_reader_preview::ProjectReaderPreview;
 use std::{
     io::Write,
@@ -9,10 +11,7 @@ use std::{
 
 #[test]
 fn actual_product_entrypoints_refuse_preview_database_even_when_feature_enabled() {
-    let root = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(std::env::current_dir().unwrap())
-        .unwrap();
+    let root = test_support::private_dir();
     let preview_dir = root.path().join("preview");
     std::fs::create_dir(&preview_dir).unwrap();
     std::fs::set_permissions(&preview_dir, std::fs::Permissions::from_mode(0o700)).unwrap();

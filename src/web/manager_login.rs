@@ -424,21 +424,7 @@ mod tests {
         let key = format!("wbv_{}", "ab".repeat(32));
         let view = BoardViewer(Some(format!("{:x}", Sha256::digest(key.as_bytes()))));
         let launch = Launch::new(4020, "http://127.0.0.1:7310", view.clone()).unwrap();
-        let temp = std::env::temp_dir().canonicalize().unwrap();
-        let uid = unsafe { libc::geteuid() };
-        let trusted = temp.ancestors().all(|ancestor| {
-            let md = ancestor.metadata().unwrap();
-            (md.uid() == uid || md.uid() == 0) && md.mode() & 0o022 == 0
-        });
-        // The named-account store rejects writable ancestors, including sticky /tmp.
-        let parent = if trusted {
-            temp
-        } else {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .canonicalize()
-                .unwrap()
-        };
-        let dir = tempfile::tempdir_in(parent).unwrap();
+        let dir = crate::test_support::private_dir();
         let store = crate::Store::open(dir.path().join("board.db")).unwrap();
         let db = Arc::new(Mutex::new(store));
         let accounts_dir = dir.path().join("humans");

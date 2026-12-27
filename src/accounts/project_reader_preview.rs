@@ -268,12 +268,7 @@ mod tests {
 
     const ADMIN: &str = "Synthetic preview administrator only";
     const PASS: &str = "Synthetic preview reader only";
-    fn private_dir() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir_in(std::env::current_dir().unwrap())
-            .unwrap()
-    }
+    use crate::test_support::private_dir;
     fn preview(dir: &Path) -> ProjectReaderPreview {
         let result = ProjectReaderPreview::create(dir, "admin", ADMIN).unwrap();
         for (user, role) in [
