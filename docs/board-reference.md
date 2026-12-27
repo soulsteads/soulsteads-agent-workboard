@@ -64,10 +64,12 @@ Replace the paths and key in your MCP client configuration:
 Call `workboard_execute` with the command object directly, for example
 `{"op":"board","project":"AG"}`. The tool's schema describes the available operations;
 key and webhook administration are available only in local operator sessions.
-For Soulsteads Harness v0.1.0, set `mcp_max_schema_bytes = 32768` in `[limits]`
-if the default 16 KiB cap rejects `workboard_execute`. This raises the schema
-size limit, not the tool's permissions; the Harness tool still needs an explicit
-approval policy.
+If Soulsteads Harness skips `workboard_execute` on startup, check the
+received and allowed schema sizes in the diagnostic. Workboard v0.5.0
+advertises a 35,930-byte schema, larger than the default 16 KiB cap.
+Set `mcp_max_schema_bytes = 65536` in the Harness `[limits]` section and
+restart Harness. This changes the size limit only. The tool still needs an
+explicit approval policy.
 
 MCP also provides issue and board resources, registry and workflow resources, and
 a `work-issue` prompt. Key validity is checked on every request, so revocation
