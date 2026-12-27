@@ -514,6 +514,9 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         expect(dialog.locator("#create-issue-project-context")).to_contain_text("Project: AG")
         expect(dialog.get_by_role("combobox", name="Project", exact=True)).to_have_count(0)
         expect(dialog.get_by_label("Description", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("Acceptance criteria", exact=True)).to_be_visible()
+        expect(dialog.get_by_role("combobox", name="Assignee", exact=True)).to_be_visible()
+        expect(dialog.get_by_role("combobox", name="Sprint", exact=True)).to_be_visible()
         summary = dialog.get_by_text("More details", exact=True)
         estimate = dialog.get_by_label("Estimate", exact=True)
         expect(estimate).not_to_be_visible()
@@ -614,6 +617,7 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         assert submission["actor"] == "atlas"
         assert submission["evidence"][0]["reference"] == "test://browser/final"
         expect(issue.get_by_role("heading", name="Submitted evidence")).to_be_visible()
+        expect(issue.get_by_role("button", name="Mark done", exact=True)).to_have_count(0)
         issue.get_by_text("Edit issue", exact=True).click()
         issue.get_by_role("button", name="Save changes").click()
         expect(issue.get_by_text("No changes to save.", exact=True)).to_be_visible(timeout=2500)
@@ -632,10 +636,23 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         result = cli({"op": "issue_get", "key": key})["issue"]
         assert result["review"]["submission_id"] == submission["id"]
         assert result["review"]["actor"] == "coordinator" and result["review"]["approved"]
-        issue.get_by_label("Move to", exact=True).select_option("done")
-        issue.get_by_role("button", name="Update status").click()
+        close = issue.get_by_role("button", name="Mark done", exact=True)
+        expect(close).to_be_visible()
+        status_form = close.locator("xpath=ancestor::form")
+        # Enter/implicit form submission retains the generic status action,
+        # never silently selects the new terminal shortcut.
+        assert status_form.locator('button[type="submit"]').first.inner_text() == "Update status"
+        issue.get_by_label("Move to", exact=True).select_option("blocked")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as closed:
+            close.focus()
+            close.press("Enter")
+        assert closed.value.status == 200
+        assert closed.value.request.post_data_json == {"op":"issue_transition","key":key,"expected_revision":result["revision"],"state":"done"}
         expect(issue.get_by_label("Move to", exact=True)).to_have_value("backlog")
-        assert cli({"op": "issue_get", "key": key})["issue"]["state"] == "done"
+        expect(issue.get_by_role("button", name="Mark done", exact=True)).to_have_count(0)
+        expect(issue.get_by_role("heading", name="Independent review")).to_be_focused()
+        persisted = cli({"op":"issue_get","key":key})["issue"]
+        assert persisted["state"] == "done" and persisted["revision"] == result["revision"] + 1
         # Reassignment is a coordinator override that can stop leased work.
         page.keyboard.press("Escape")
         claimed = page.get_by_role("button", name="Coordinate work with atomic issue claims")
@@ -1356,6 +1373,7 @@ def validate(binary, screenshots, chromium):
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(origin)
                 expect(page.get_by_role("heading", name="Your agents, in view.")).to_be_visible()
+                expect(page.get_by_text("Which key do I use?", exact=True)).to_be_visible()
                 page.get_by_label("Workboard key", exact=True).fill("invalid")
                 page.get_by_role("button", name="Connect to workboard").click()
                 expect(page.locator("#auth-error")).to_contain_text("invalid")
@@ -1897,6 +1915,20 @@ def validate_review_card_outcomes(browser, origin, agent_key, cli):
                 assert contrast_ratio(*colors) >= 4.5
             card = page.get_by_role("button", name=f"{control['key']}: {control['title']}", exact=True)
             expect(card.locator(".card-review")).to_have_count(0)
+            # In-review work is not an agent actively working. An explicitly
+            # started unleased issue still counts; preserve the lease-expiry
+            # and inactive-assignment rules from the existing metrics.
+            metric = page.locator(".metric").filter(has_text="Agents at work").locator(".metric-value")
+            expect(metric).to_have_text("0")
+            ready = cli({"op":"issue_transition","key":control["key"],"expected_revision":control["revision"],"state":"ready"})
+            working = cli({"op":"issue_transition","key":control["key"],"expected_revision":ready["revision"],"state":"in_progress"})
+            assert working["lease"] is None
+            expect(metric).to_have_text("1")
+            ready = cli({"op":"issue_transition","key":control["key"],"expected_revision":working["revision"],"state":"ready"})
+            # Return to backlog so the next viewport starts with the same fixture.
+            control = cli({"op":"issue_transition","key":control["key"],"expected_revision":ready["revision"],"state":"backlog"})
+            expect(metric).to_have_text("0")
+            expect(page.locator("#board-status-jump")).to_be_visible()
 
 
 def validate_private_projects(binary, chromium):
