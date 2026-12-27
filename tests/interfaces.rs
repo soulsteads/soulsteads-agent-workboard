@@ -36,6 +36,47 @@ fn setup(dir: &TempDir) {
 }
 
 #[test]
+fn lease_redaction_keeps_the_live_claim_available_to_its_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(&dir);
+    success(
+        &dir,
+        "a",
+        json!({"op":"issue_create","project":"WB","kind":"task","title":"Read lease safely"}),
+    );
+    success(
+        &dir,
+        "a",
+        json!({"op":"issue_transition","key":"WB-1","state":"ready","expected_revision":1}),
+    );
+    let redacted = |command: Value, env: bool| {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"));
+        process
+            .arg("--db")
+            .arg(dir.path().join("board.sqlite3"))
+            .args(["--actor", "a", "run"]);
+        if env {
+            process.env("WORKBOARD_REDACT_LEASES", "true");
+        } else {
+            process.arg("--redact-leases");
+        }
+        let output = process.arg(command.to_string()).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+        data["result"].clone()
+    };
+    let claimed = redacted(json!({"op":"issue_claim","project":"WB"}), false);
+    let get = json!({"op":"issue_get","key":"WB-1"});
+    let read = redacted(get.clone(), true);
+    for lease in [&claimed["claimed"]["lease"], &read["issue"]["lease"]] {
+        assert!(lease.get("token").is_none());
+        assert!(lease["expires_at"].is_number());
+    }
+    let owned = success(&dir, "a", get);
+    assert!(owned["issue"]["lease"]["token"].is_string());
+}
+
+#[test]
 fn cli_stdin_errors_schema_and_persistence() {
     let dir = tempfile::tempdir().unwrap();
     setup(&dir);

@@ -34,6 +34,12 @@ MCP returns JSON text plus `structuredContent.result`; check `isError` and
 
 ## Plan work
 
+Use `run --redact-leases` for displayed CLI results, including your own
+`issue_get` output. An owning worker can receive its live lease token from
+a direct issue read. Capture unredacted claim output privately and pass the
+token through stdin when updating the issue. Never print the raw result in a
+log or shared conversation.
+
 Use `board` with a project key and `issue_get` with an issue key to read current
 context. `issue_get` includes the issue, links, blockers and direct children.
 Kinds are `epic`, `story`, `task`, `bug`, `subtask`, `spike`. Hierarchy is

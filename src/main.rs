@@ -52,12 +52,15 @@ enum Mode {
         /// original result (with "replayed":true) instead of applying it twice.
         #[arg(long)]
         idempotency_key: Option<String>,
+        /// Omit lease tokens when inspecting or sharing command output.
+        #[arg(long, env = "WORKBOARD_REDACT_LEASES")]
+        redact_leases: bool,
     },
     /// Print the complete JSON Schema for commands (does not open the database).
     Schema,
     /// Run the MCP JSON-RPC stdio server. Never emits non-protocol stdout.
     Mcp,
-    /// Serve the read-only dashboard and authenticated agent HTTP API.
+    /// Serve the dashboard and authenticated API with role-based access.
     Web {
         /// Listener address (default: 127.0.0.1:7878).
         #[arg(long, conflicts_with = "web_settings")]
@@ -652,6 +655,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         Mode::Run {
             json: input,
             idempotency_key,
+            redact_leases,
         } => {
             let input = match input {
                 Some(s) if s != "-" => s,
@@ -674,13 +678,16 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                     json!({"code":"forbidden","message":"Key and webhook administration requires local operator mode without an API key"}),
                 );
             }
-            let (result, replayed) = match args.api_key.as_deref() {
+            let (mut result, replayed) = match args.api_key.as_deref() {
                 Some(token) => {
                     store.execute_with_api_key(token, idempotency_key.as_deref(), command)
                 }
                 None => store.execute_idempotent(&args.actor, idempotency_key.as_deref(), command),
             }
             .map_err(|e| e.json())?;
+            if redact_leases {
+                agent_workboard::redact_leases(&mut result);
+            }
             if replayed {
                 println!("{}", json!({"ok":true,"result":result,"replayed":true}));
             } else {

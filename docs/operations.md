@@ -165,6 +165,13 @@ owner return the token. Other command results, dashboard views, MCP resources,
 and activity events omit the token while retaining the lease expiry. A retry of
 the same claim with the same idempotency key does not change the live lease.
 
+When inspecting your own work in a terminal, use
+`soulsteads-workboard run --redact-leases '{"op":"issue_get","key":"AG-1"}'`.
+This retains the expiry and omits worker tokens. Set
+`WORKBOARD_REDACT_LEASES=true` to use it for every `run` command, including
+claims. A worker that needs its token should read the claim response privately
+with this option unset. Key creation and other sensitive fields are unaffected.
+
 Only the owning actor with the current unexpired token can heartbeat, release, edit or
 transition a leased issue. Include `lease_token` alongside revisions for edits and
 transitions. Heartbeat extends expiry from the current time. Tokens survive
