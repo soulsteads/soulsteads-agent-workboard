@@ -3018,3 +3018,7 @@ fn observation_comments(
     };
     Ok(json!({"items":items,"next_before":next}))
 }
+
+// Internal trigger design qualification, not a production service or command.
+#[cfg(test)]
+mod agent_trigger_fixture;
