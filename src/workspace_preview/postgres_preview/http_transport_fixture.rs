@@ -10,7 +10,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
     http::{HeaderMap, StatusCode, header},
-    routing::{get, post},
+    routing::{get as route_get, post},
 };
 use postgres::{Config, NoTls};
 use serde_json::{Value, json};
@@ -232,8 +232,8 @@ impl Server {
         let (shutdown, stop) = oneshot::channel();
         let app = Router::new()
             .route("/fixture/command", post(command))
-            .route("/fixture/submission/{key}/{id}", get(submission))
-            .route("/fixture/approval/{key}/{id}", get(approval))
+            .route("/fixture/submission/{key}/{id}", route_get(submission))
+            .route("/fixture/approval/{key}/{id}", route_get(approval))
             .layer(DefaultBodyLimit::max(512 * 1024))
             .with_state(dispatch);
         let listener = thread::spawn(move || {
