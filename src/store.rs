@@ -699,6 +699,17 @@ fn visible_projects(db: &Connection, access: Scope<'_>) -> Result<Vec<Value>> {
 }
 
 impl Store {
+    // Host-local preview only: validate an existing private project, without
+    // manufacturing a human read authority or disclosing its contents.
+    #[cfg(feature = "human-project-reader-preview")]
+    pub(crate) fn existing_private_project_for_preview(&self, key: &str) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let private = private_owner(&tx, key)?.is_some();
+        if private {
+            let _: Project = get(&tx, "projects", key)?;
+        }
+        Ok(private)
+    }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut conn = Connection::open(path)?;
         enable_wal(&conn)?;
