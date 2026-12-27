@@ -303,12 +303,55 @@ async fn overview_projects_unresolved_dependency_targets_without_expanding_scope
     assert_eq!(overview["blocked_issues"], json!([]));
 }
 
+#[test]
+fn platform_theme_pin_matches_exported_asset() {
+    use sha2::{Digest, Sha256};
+
+    let asset = include_bytes!("../web/platform-ui/theme.css");
+    let manifest = include_bytes!("../web/platform-ui/components.json");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(manifest)),
+        "5dea3f5272d0effa833c82999eed02c95c4f561fadf177ad81579659e9ce2507"
+    );
+    let pin: Value = serde_json::from_slice(manifest).unwrap();
+    assert_eq!(pin["schema_version"], 1);
+    assert_eq!(
+        pin["repository"],
+        "https://github.com/soulsteads/soulsteads-platform"
+    );
+    assert_eq!(
+        pin["source_commit"],
+        "f9efef3e5ef0945962360a83533f7fa8f66d9d33"
+    );
+    assert_eq!(pin["components"].as_object().unwrap().len(), 1);
+    let theme = &pin["components"]["ui-theme"];
+    assert_eq!(theme["source"], "ui/theme.css");
+    assert_eq!(theme["file"], "theme.css");
+    assert_eq!(theme["bytes"], asset.len());
+    assert_eq!(theme["sha256"], format!("{:x}", Sha256::digest(asset)));
+}
+
 #[tokio::test]
 async fn embedded_assets_empty_states_project_isolation_and_cursor_history() {
     let f = Fixture::new();
     for path in ["/", "/app.js", "/styles.css"] {
         assert_eq!(f.request("GET", path, None, None).await.0, StatusCode::OK);
     }
+    let (_, css) = f.request("GET", "/styles.css", None, None).await;
+    assert_eq!(
+        css["text"],
+        concat!(
+            include_str!("../web/platform-ui/theme.css"),
+            "\n",
+            include_str!("../web/styles.css")
+        )
+    );
+    assert_eq!(
+        f.request("GET", "/platform-ui/theme.css", None, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let (_, overview) = f.request("GET", "/api/overview", Some(&f.key), None).await;
     assert_eq!(overview["issues"], json!([]));
     f.command(json!({"op":"issue_create","project":"WEB","kind":"bug","title":"History"}))

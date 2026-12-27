@@ -1,21 +1,16 @@
+/* Workboard opts into the pinned Platform theme; keep product typography,
+   accessibility overrides and domain-specific status colors here. */
 :root {
-  color-scheme: light;
-  --ss-ink: #152333;
-  --ss-muted: #526274;
-  --ss-line: #d8e0e8;
-  --ss-canvas: #f3f5f7;
-  --ss-paper: #ffffff;
-  --ss-primary: #146254;
-  --ss-primary-hover: #0d5146;
-  --ss-selected: #e8f3ef;
-  --ss-form-border: #637986;
+  --ss-line: var(--ss-border);
+  --ss-paper: var(--ss-surface);
+  --ss-form-border: var(--ss-border-strong);
   --ss-success: #167a5e;
   --ss-danger: #b42318;
-  --chrome-background: #132131;
-  --chrome-border: #3a4d50;
-  --chrome-text: #c3cece;
-  --chrome-muted: #94a9a9;
-  --chrome-accent: #a6f0d7;
+  --chrome-background: var(--ss-rail);
+  --chrome-border: var(--ss-rail-border);
+  --chrome-text: var(--ss-rail-text);
+  --chrome-muted: var(--ss-rail-muted);
+  --chrome-accent: var(--ss-rail-accent);
   --ink: var(--ss-ink);
   --muted: var(--ss-muted);
   --line: var(--ss-line);
@@ -24,13 +19,8 @@
   --accent: var(--ss-primary);
   --green: var(--ss-primary);
   --radius: 12px;
-  font-family:
-    system-ui,
-    ui-sans-serif,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--ss-font);
+  line-height: normal;
   color: var(--ink);
   background: var(--canvas);
   font-size: 14px;
@@ -131,7 +121,7 @@ button[aria-disabled="true"] {
 .sidebar select {
   color-scheme: dark;
   color: #f5f5ef;
-  background: #23383e;
+  background: var(--ss-rail-hover);
   border: 1px solid #738c90;
   border-radius: 8px;
   width: 100%;
@@ -162,11 +152,11 @@ button[aria-disabled="true"] {
 }
 .nav-item:hover {
   color: #fff;
-  background: #23383e;
+  background: var(--ss-rail-hover);
 }
 .nav-item.selected {
   color: #fff;
-  background: #244740;
+  background: var(--ss-rail-selected);
   box-shadow: inset 3px 0 0 var(--chrome-accent);
 }
 .nav-count {
