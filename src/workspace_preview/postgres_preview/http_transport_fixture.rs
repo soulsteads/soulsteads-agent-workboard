@@ -163,15 +163,15 @@ fn work<B: PreviewBackend>(
         Op::Command(command) => session
             .adapter
             .execute(db, *command)
-            .map(|value| serde_json::to_value(value)),
+            .map(serde_json::to_value),
         Op::Submission(key, id) => session
             .adapter
             .submission(db, &key, &id)
-            .map(|value| serde_json::to_value(value)),
+            .map(serde_json::to_value),
         Op::Approval(key, id) => session
             .adapter
             .review(db, &key, &id)
-            .map(|value| serde_json::to_value(value)),
+            .map(serde_json::to_value),
     }
     .map_err(error_status)?;
     result.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
