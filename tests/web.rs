@@ -311,7 +311,7 @@ fn platform_theme_pin_matches_exported_asset() {
     let manifest = include_bytes!("../web/platform-ui/components.json");
     assert_eq!(
         format!("{:x}", Sha256::digest(manifest)),
-        "5dea3f5272d0effa833c82999eed02c95c4f561fadf177ad81579659e9ce2507"
+        "437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f"
     );
     let pin: Value = serde_json::from_slice(manifest).unwrap();
     assert_eq!(pin["schema_version"], 1);
@@ -321,7 +321,7 @@ fn platform_theme_pin_matches_exported_asset() {
     );
     assert_eq!(
         pin["source_commit"],
-        "f9efef3e5ef0945962360a83533f7fa8f66d9d33"
+        "ea2e08ec4a86508fa34d7a32b639c0ee8504b59a"
     );
     assert_eq!(pin["components"].as_object().unwrap().len(), 1);
     let theme = &pin["components"]["ui-theme"];
