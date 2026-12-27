@@ -771,7 +771,16 @@ pub async fn serve_with_accounts(
             "Human accounts require a loopback listener",
         ));
     }
-    let listener = tokio::net::TcpListener::bind(address).await?;
+    let listener = tokio::net::TcpListener::bind(address).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            std::io::Error::new(
+                error.kind(),
+                format!("Address already in use: {address}. Stop the other listener or choose a different port with web --listen or in the web settings file."),
+            )
+        } else {
+            error
+        }
+    })?;
     let human = accounts
         .map(|accounts| {
             human::Human::new(

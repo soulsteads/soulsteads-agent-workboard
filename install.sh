@@ -7,10 +7,13 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: bash install.sh [--start | --install-service] [--db ABSOLUTE_PATH]
+                       [--port NUMBER | --web-settings ABSOLUTE_PATH]
 
 Without --start, print the local setup plan without creating files or
 starting a service. With --start, prepare a missing board and run it in the
 foreground at http://127.0.0.1:7878. Stop it with Ctrl-C.
+Use --port to choose a different loopback port (1024-65535), or use
+--web-settings with a Workboard listener settings file.
 With --install-service, install and start a loopback-only systemd user service.
 This needs an existing Linux user session with systemd; no sudo or linger.
 
@@ -29,6 +32,10 @@ database=${WORKBOARD_DB:-$default_db}
 implicit_default=true
 [[ -z ${WORKBOARD_DB:-} ]] || implicit_default=false
 mode=plan
+port=7878
+custom_port=false
+web_settings=
+service_args=()
 while (( $# )); do
     case $1 in
         --start|--install-service)
@@ -37,6 +44,18 @@ while (( $# )); do
         --db)
             [[ $# -ge 2 && -n $2 ]] || { printf '%s\n' '--db requires a path.' >&2; exit 2; }
             database=$2; implicit_default=false; shift 2 ;;
+        --port)
+            if [[ -n $web_settings || $custom_port == true || ! ${2:-} =~ ^[1-9][0-9]{3,4}$ ]] || (( $2 < 1024 || $2 > 65535 )); then
+                printf '%s\n' 'Choose one --port between 1024 and 65535 or use --web-settings.' >&2
+                exit 2
+            fi
+            port=$2; custom_port=true; shift 2 ;;
+        --web-settings)
+            if [[ -n $web_settings || $custom_port == true || ${2:-} != /* || ${2:-} == */ ]]; then
+                printf '%s\n' 'Choose one absolute --web-settings file or use --port.' >&2
+                exit 2
+            fi
+            web_settings=$2; shift 2 ;;
         --help|-h) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -44,7 +63,13 @@ done
 [[ $database == /* && $database != */ ]] || { printf '%s\n' '--db requires an absolute file path.' >&2; exit 2; }
 
 if [[ $mode == plan ]]; then
-    printf 'Workboard binary: %s\nDatabase: %s\nLocal URL: http://127.0.0.1:7878\nNo files changed. Rerun with --start to continue.\n' "$binary" "$database"
+    printf 'Workboard binary: %s\nDatabase: %s\n' "$binary" "$database"
+    if [[ -n $web_settings ]]; then
+        printf 'Local listener settings: %s\n' "$web_settings"
+    else
+        printf 'Local URL: http://127.0.0.1:%s\n' "$port"
+    fi
+    printf 'No files changed. Rerun with --start to continue.\n'
     exit 0
 fi
 if [[ $mode == --install-service ]]; then
@@ -219,12 +244,35 @@ if [[ -L $database || ( -e $database && ! -f $database ) ]]; then
 fi
 
 db_args=(--db "$database")
+resolve_listener() {
+    local address
+    if [[ -n $web_settings ]]; then
+        service_args=(--web-settings "$web_settings")
+        if ! address=$("$binary" web "${service_args[@]}" --print-listen) ||
+           [[ ! $address =~ ^127\.0\.0\.1:([1-9][0-9]{3,4})$ ]]; then
+            printf '%s\n' 'Cannot read the Workboard listener. Check the JSON file and use a local binary with web --print-listen.' >&2
+            return 1
+        fi
+        port=${address##*:}
+        (( port >= 1024 && port <= 65535 )) || return 1
+        web_args=("${service_args[@]}")
+    else
+        web_args=(--listen "127.0.0.1:$port")
+        if $custom_port && [[ $mode == --install-service && $port != 7878 ]]; then
+            if [[ $("$binary" service install --help) != *--port* ]]; then
+                printf '%s\n' 'Custom service ports require a local Workboard binary with service install --port. Use --start for foreground mode.' >&2
+                return 1
+            fi
+            service_args=(--port "$port")
+        fi
+    fi
+}
 check_service_unit() {
     local expected
     unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/soulsteads-workboard.service
     [[ $unit == /* ]] || { printf '%s\n' 'Use an absolute XDG_CONFIG_HOME.' >&2; return 1; }
     if [[ -e $unit || -L $unit ]]; then
-        expected=$("$binary" "${db_args[@]}" --actor local-owner service install --user --dry-run) || return
+        expected=$("$binary" "${db_args[@]}" --actor local-owner service install --user "${service_args[@]}" --dry-run) || return
         if [[ ! -f $unit || -L $unit || $(cat -- "$unit") != "$expected" ]]; then
             printf '%s\n' 'Existing Workboard service differs from the requested configuration; refusing to replace it.' >&2
             return 1
@@ -256,6 +304,7 @@ if [[ ! -f $database ]]; then
         prepare_private_dir "${database%/*}"
     fi
     resolve_binary
+    resolve_listener
     if [[ $mode == --install-service ]]; then check_service_unit; fi
     if $legacy; then
         setup_dir=$(mktemp -d "${database%/*}/.workboard-setup.XXXXXXXX")
@@ -280,6 +329,7 @@ else
         check_default_database
     fi
     resolve_binary
+    resolve_listener
     if [[ $mode == --install-service ]]; then check_service_unit; fi
 fi
 
@@ -315,10 +365,10 @@ cleanup
 trap - EXIT
 if [[ $mode == --install-service ]]; then
     read -r listen_address < <(printf '\177\000\000\001' | od -An -tx4)
-    printf -v listen_address '%s:%04X' "${listen_address^^}" 7878
+    printf -v listen_address '%s:%04X' "${listen_address^^}" "$port"
     umask 077
     if $create_unit; then
-        "$binary" "${db_args[@]}" --actor local-owner service install --user >/dev/null
+        "$binary" "${db_args[@]}" --actor local-owner service install --user "${service_args[@]}" >/dev/null
     fi
     systemctl --user daemon-reload
     service_start_failed() {
@@ -328,7 +378,7 @@ if [[ $mode == --install-service ]]; then
             systemctl --user stop soulsteads-workboard.service ||
                 printf '%s\n' 'Could not stop the new Workboard service.' >&2
         fi
-        printf '%s\n' 'Could not confirm the Workboard service is listening on 127.0.0.1:7878. Check that port 7878 is free and run: systemctl --user status soulsteads-workboard.service' >&2
+        printf 'Could not confirm the Workboard service is listening on 127.0.0.1:%s. Check that the port is free and run systemctl --user status soulsteads-workboard.service\n' "$port" >&2
         exit 1
     }
     if ! systemctl --user start soulsteads-workboard.service; then
@@ -337,17 +387,18 @@ if [[ $mode == --install-service ]]; then
     for (( attempt=0; attempt<30; attempt++ )); do
         if systemctl --user is-active --quiet soulsteads-workboard.service &&
            service_owns_listener &&
-           curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1 &&
+           curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/" >/dev/null 2>&1 &&
            service_owns_listener; then
             systemctl --user enable soulsteads-workboard.service
-            printf '%s\n' 'Workboard is ready: http://127.0.0.1:7878' 'Sign in with the browser key shown on fresh setup (or your existing key).'
+            printf 'Workboard is ready: http://127.0.0.1:%s\n' "$port"
+            printf '%s\n' 'Sign in with the browser key shown on fresh setup (or your existing key).'
             exit 0
         fi
         sleep .2
     done
     service_start_failed
 fi
-printf '%s\n' 'Open http://127.0.0.1:7878 and enter your Workboard key. Stop with Ctrl-C.' >&2
-exec "$binary" "${db_args[@]}" web --listen 127.0.0.1:7878
+printf 'Starting Workboard on http://127.0.0.1:%s. Wait for the server to start before signing in. Stop with Ctrl-C.\n' "$port" >&2
+exec "$binary" "${db_args[@]}" web "${web_args[@]}"
 )
 workboard_bootstrap "$@"

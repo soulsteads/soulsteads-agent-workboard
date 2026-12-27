@@ -47,6 +47,17 @@ unset WORKBOARD_API_KEY WORKBOARD_DB
 # newly installed CLI. Explicit environment/argument selections still win.
 plan=$(bash "$installer")
 grep -Fxq "Database: $HOME/.soulsteads/workboard/workboard.sqlite3" <<<"$plan"
+grep -Fxq "Local URL: http://127.0.0.1:7878" <<<"$plan"
+plan=$(bash "$installer" --port 8188)
+grep -Fxq 'Local URL: http://127.0.0.1:8188' <<<"$plan"
+for bad in 0 1023 65536 00008080 8080oops '8080+1'; do
+    if bash "$installer" --port "$bad" >/dev/null 2>&1; then
+        echo "Accepted invalid port $bad" >&2; exit 1
+    fi
+done
+if bash "$installer" --port 8188 --web-settings "$tmp/config.json" >/dev/null 2>&1; then
+    echo 'Expected conflicting options to be rejected' >&2; exit 1
+fi
 [[ ! -e $HOME/.soulsteads ]]
 plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer")
 grep -Fxq "Database: $tmp/from-env.sqlite3" <<<"$plan"
@@ -81,15 +92,21 @@ for db in board other; do
     "$binary" --db "$tmp/$db.sqlite3" setup >/dev/null
 done
 
+# Let the kernel choose the port so a real user's board can keep running.
+port=0
 start_listener() {
-    "$binary" --db "$1" web --listen 127.0.0.1:7878 >"$tmp/server.log" 2>&1 &
+    : >"$tmp/server.log"
+    "$binary" --db "$1" web --listen "127.0.0.1:$port" >"$tmp/server.log" 2>&1 &
     server=$!
     for (( attempt=0; attempt<25; attempt++ )); do
         if ! kill -0 "$server" 2>/dev/null; then
             cat "$tmp/server.log" >&2
             return 1
         fi
-        if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1; then
+        if [[ $port == 0 && $(<"$tmp/server.log") =~ http://127\.0\.0\.1:([0-9]+) ]]; then
+            port=${BASH_REMATCH[1]}
+        fi
+        if [[ $port != 0 ]] && curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/" >/dev/null 2>&1; then
             return 0
         fi
         sleep .2
@@ -98,12 +115,13 @@ start_listener() {
     return 1
 }
 install_service() {
-    WORKBOARD_TEST_MAINPID=$1 bash "$installer" --db "$tmp/board.sqlite3" --install-service
+    WORKBOARD_TEST_MAINPID=$1 bash "$installer" --db "$tmp/board.sqlite3" --install-service --port "$port"
 }
 
 start_listener "$tmp/board.sqlite3"
 install_service "$server" >"$tmp/install.log" 2>&1 || { cat "$tmp/install.log" >&2; exit 1; }
-grep -Fq 'Workboard is ready: http://127.0.0.1:7878' "$tmp/install.log"
+grep -Fq "Workboard is ready: http://127.0.0.1:$port" "$tmp/install.log"
+grep -Fq -- "\"--listen\" \"127.0.0.1:$port\"" "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
 kill "$server"
 wait "$server" 2>/dev/null || true
 server=
@@ -111,11 +129,12 @@ server=
 # A different Workboard can return the same HTML with status 200. The unit
 # being installed cannot bind, while the fake manager still reports active.
 start_listener "$tmp/other.sqlite3"
-if "$binary" --db "$tmp/board.sqlite3" web --listen 127.0.0.1:7878 >"$tmp/bind.log" 2>&1; then
+if "$binary" --db "$tmp/board.sqlite3" web --listen "127.0.0.1:$port" >"$tmp/bind.log" 2>&1; then
     echo 'Expected Workboard to reject the occupied port' >&2
     exit 1
 fi
 grep -qi 'address already in use' "$tmp/bind.log"
+grep -Fq "127.0.0.1:$port" "$tmp/bind.log"
 sleep 90 &
 pending=$!
 original_config=$XDG_CONFIG_HOME
@@ -156,16 +175,19 @@ server=
 # A healthy generated default unit retains the private default marker.
 export XDG_CONFIG_HOME="$tmp/default-config"
 "$binary" setup >/dev/null
-"$binary" --db "$default" --private-default-db --actor local-owner web --listen 127.0.0.1:7878 >"$tmp/server.log" 2>&1 &
+settings="$tmp/listener settings.json"
+printf '{"schema_version":1,"product":"workboard","listen_port":%s}\n' "$port" >"$settings"
+"$binary" --db "$default" --private-default-db --actor local-owner web --web-settings "$settings" >"$tmp/server.log" 2>&1 &
 server=$!
 for (( attempt=0; attempt<25; attempt++ )); do
-    if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:7878/ >/dev/null 2>&1; then
+    if curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/" >/dev/null 2>&1; then
         break
     fi
     sleep .2
 done
-WORKBOARD_TEST_MAINPID=$server bash "$installer" --install-service >"$tmp/default-install.log" 2>&1 ||
+WORKBOARD_TEST_MAINPID=$server bash "$installer" --install-service --web-settings "$settings" >"$tmp/default-install.log" 2>&1 ||
     { cat "$tmp/default-install.log" >&2; exit 1; }
-grep -Fq 'Workboard is ready: http://127.0.0.1:7878' "$tmp/default-install.log"
+grep -Fq "Workboard is ready: http://127.0.0.1:$port" "$tmp/default-install.log"
+grep -Fq -- "\"--web-settings\" \"$settings\"" "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
 grep -Fq -- '"--private-default-db"' "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
 echo 'Readiness and enablement verified for healthy explicit/default, failed-new, and existing services'

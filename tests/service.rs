@@ -41,6 +41,39 @@ fn service_install_dry_run_renders_a_loopback_unit_without_creating_a_database()
 }
 
 #[test]
+fn custom_service_port_is_loopback_only_and_conflicts_with_a_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["service", "install", "--user", "--dry-run", "--port"];
+    let with_port = |port| output(&dir, &[&args[..], &[port]].concat());
+    for port in ["1024", "8173", "65535"] {
+        let out = with_port(port);
+        assert!(out.status.success());
+        assert!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .contains(&format!("\"web\" \"--listen\" \"127.0.0.1:{port}\""))
+        );
+    }
+    for port in ["0", "1", "1023", "65536", "0.0.0.0:8188"] {
+        assert!(!with_port(port).status.success());
+    }
+    let profile = dir.path().join("settings.json");
+    std::fs::write(
+        &profile,
+        r#"{"schema_version":1,"product":"workboard","listen_port":8188}"#,
+    )
+    .unwrap();
+    let conflict = [
+        &args[..],
+        &["8080", "--web-settings", profile.to_str().unwrap()],
+    ]
+    .concat();
+    assert!(!output(&dir, &conflict).status.success());
+    assert!(!dir.path().join(".soulsteads").exists());
+    assert!(!dir.path().join("config").exists());
+}
+
+#[test]
 fn service_install_keeps_a_host_settings_path_and_refuses_invalid_input() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("board.sqlite3");
@@ -71,6 +104,19 @@ fn service_install_keeps_a_host_settings_path_and_refuses_invalid_input() {
         settings.display()
     )));
     assert!(!unit.contains("--listen"));
+    let resolved = output(
+        &dir,
+        &[
+            "--db",
+            database.to_str().unwrap(),
+            "web",
+            "--web-settings",
+            settings.to_str().unwrap(),
+            "--print-listen",
+        ],
+    );
+    assert!(resolved.status.success());
+    assert_eq!(resolved.stdout, b"127.0.0.1:8188\n");
     assert!(!database.exists());
 
     for bad in [

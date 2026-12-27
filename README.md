@@ -86,6 +86,10 @@ On first setup, save the one-time key privately. Open the printed local address,
 
 Keep that terminal open while you use Workboard. Press Ctrl+C to stop; your database and key stay in place, and the same command reopens your board.
 
+If port 7878 is busy, add `--port 8188` to the foreground command. See
+[custom service ports and managed settings](docs/operations.md#quickstart-options)
+for a permanent listener change with a compatible local build.
+
 [Native releases](docs/native-releases.md) · [Docker or Podman](docs/containers.md)
 
 <a name="json-cli"></a><a name="mcp"></a><a name="http-api"></a><a name="agent-skill"></a><a name="the-agent-work-loop"></a>

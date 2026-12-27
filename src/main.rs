@@ -68,6 +68,9 @@ enum Mode {
         /// Read loopback listener settings from this JSON file.
         #[arg(long)]
         web_settings: Option<PathBuf>,
+        /// Print the resolved address without opening the database or starting a server.
+        #[arg(long)]
+        print_listen: bool,
         /// Dedicated public HTTPS origin of the local TLS reverse proxy.
         #[arg(long, conflicts_with = "human_dev_allow_http_loopback")]
         human_origin: Option<String>,
@@ -104,6 +107,9 @@ struct ServiceInstall {
     /// Use this absolute listener settings path when the service starts.
     #[arg(long)]
     web_settings: Option<PathBuf>,
+    /// Choose a loopback port for the installed service (default: 7878).
+    #[arg(long, conflicts_with = "web_settings", value_parser = clap::value_parser!(u16).range(1024..))]
+    port: Option<u16>,
     /// Print the unit instead of writing it.
     #[arg(long)]
     dry_run: bool,
@@ -314,6 +320,7 @@ fn rendered_unit(
     system_user: Option<&str>,
     private_default: bool,
     web_settings: Option<&Path>,
+    port: Option<u16>,
 ) -> Result<String, serde_json::Value> {
     let executable = executable
         .to_str()
@@ -335,13 +342,19 @@ fn rendered_unit(
         arguments.push("--private-default-db");
     }
     arguments.extend(["--actor", actor, "web"]);
+    let listen;
     if let Some(settings) = web_settings {
         let settings = settings
             .to_str()
             .ok_or_else(|| invalid("web settings path must be valid UTF-8"))?;
         arguments.extend(["--web-settings", settings]);
     } else {
-        arguments.extend(["--listen", "127.0.0.1:7878"]);
+        listen = SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            port.unwrap_or(DEFAULT_WEB_LISTEN.port()),
+        ))
+        .to_string();
+        arguments.extend(["--listen", &listen]);
     }
     for argument in arguments {
         unit.push_str(&systemd_argument(argument));
@@ -388,6 +401,7 @@ fn install_service(
         system,
         run_as,
         web_settings,
+        port,
         dry_run,
     } = options;
     if user && system {
@@ -443,6 +457,7 @@ fn install_service(
         system_user,
         private_default,
         web_settings.as_deref(),
+        port,
     )?;
     if dry_run {
         print!("{unit}");
@@ -583,11 +598,18 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
     }
     if let Mode::Web {
         listen,
-        web_settings: Some(settings),
+        web_settings,
+        print_listen,
         ..
     } = &mut args.mode
     {
-        *listen = Some(read_web_settings(settings)?);
+        if let Some(settings) = web_settings {
+            *listen = Some(read_web_settings(settings)?);
+        }
+        if *print_listen {
+            println!("{}", listen.unwrap_or(DEFAULT_WEB_LISTEN));
+            return Ok(());
+        }
     }
     if let Mode::Accounts(command) = args.mode {
         return command.run(args.human_auth_dir.as_deref(), args.api_key.is_some());
@@ -707,6 +729,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         Mode::Web {
             listen,
             web_settings: _,
+            print_listen: _,
             human_origin,
             human_dev_allow_http_loopback,
         } => {

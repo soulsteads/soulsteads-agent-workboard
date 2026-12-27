@@ -516,8 +516,27 @@ supported executable is not installed:
 The installer verifies that the Workboard process owns its localhost
 listener before enabling it at sign-in.
 If a new service cannot start, the installer stops it without removing the
-database or replacing an existing service. Free port 7878, then rerun setup
-to use the same board and key.
+database or replacing an existing service. Free the selected port and rerun
+the same command to keep your board and key.
+
+Use `bash install.sh --start --port 8188` to try another loopback port.
+Run `bash install.sh --port 8188` to preview the plan. For a new user
+service, use `bash install.sh --install-service --port 8188` with a local
+build that lists `--port` in `soulsteads-workboard service install --help`.
+The installer checks the selected listener before enabling the service.
+An existing unit with different arguments is left untouched.
+
+To manage the listener separately, create the [web settings file](#systemd-service-installation)
+first. Use its absolute path in place of `--port` with a build that supports
+`web --print-listen`. The first command reads the address without opening a
+database. The second installs a service that reads the same file on every
+start.
+
+```bash
+settings="$HOME/.soulsteads/workboard/web-settings.json"
+soulsteads-workboard web --web-settings "$settings" --print-listen
+bash install.sh --install-service --web-settings "$settings"
+```
 
 The downloaded release requires
 Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
@@ -533,8 +552,9 @@ The new default user database is
 places user executables in `~/.soulsteads/bin/` (or the explicit
 `SOULSTEADS_BIN_DIR` override). The published binary may have older CLI
 defaults, so the quickstart passes the new database path explicitly.
-Workboard has no standalone configuration file: CLI flags and environment
-variables configure it; accounts and settings are durable SQLite state.
+CLI flags and environment variables configure Workboard. The optional
+listener file controls only the loopback port. Accounts and board settings
+are durable SQLite state.
 The new defaults never migrate or search for an earlier board.
 Use `WORKBOARD_DB` or `--db` with
 an absolute path in a private directory to choose a different database, or
