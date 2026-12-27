@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Trusted fresh Git checkout only; packaged sources use the ordinary web tests.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+PLATFORM_COMMIT=ea2e08ec4a86508fa34d7a32b639c0ee8504b59a
+MANIFEST_SHA256=437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+[[ "$PLATFORM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+[[ -f .gitmodules && ! -L .gitmodules && ! -L platform ]]
+modules=$(git rev-parse HEAD:.gitmodules)
+[[ "$(git ls-tree HEAD -- .gitmodules)" == "100644 blob $modules"$'\t.gitmodules' ]]
+[[ "$(git ls-files --stage -- .gitmodules)" == "100644 $modules 0"$'\t.gitmodules' ]]
+[[ "$(git hash-object --no-filters .gitmodules)" == "$modules" ]]
+git config --no-includes --blob HEAD:.gitmodules -z --list |
+  cmp -s - <(printf '%s\0' $'submodule.platform.path\nplatform' \
+    $'submodule.platform.url\nhttps://github.com/soulsteads/soulsteads-platform')
+[[ "$(git ls-tree HEAD -- platform)" == "160000 commit $PLATFORM_COMMIT"$'\tplatform' ]]
+[[ "$(git ls-files --stage -- platform)" == "160000 $PLATFORM_COMMIT 0"$'\tplatform' ]]
+# Never fetch from an inherited local submodule URL or a reused checkout.
+if git config --local --get-all submodule.platform.url >/dev/null || [[ -e platform/.git ]]; then
+  exit 1
+fi
+git -c submodule.recurse=false -c credential.helper= submodule update --init --checkout -- platform
+python3 -B platform/tooling/component_bundle.py verify-consumer \
+  --consumer . \
+  --bundle web/platform-ui \
+  --commit "$PLATFORM_COMMIT" \
+  --component ui-theme \
+  --manifest-sha256 "$MANIFEST_SHA256"

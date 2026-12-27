@@ -50,16 +50,25 @@ when installing rather than building the package yourself.
 ## Shared web theme source pin
 
 The browser theme is an Apache-2.0 source bundle from the public
-[Soulsteads Platform exporter](https://github.com/soulsteads/soulsteads-platform/blob/f9efef3e5ef0945962360a83533f7fa8f66d9d33/docs/component-distribution.md).
-The reviewed source revision is `f9efef3e5ef0945962360a83533f7fa8f66d9d33`, with
-component `ui-theme` and exact manifest SHA-256
-`5dea3f5272d0effa833c82999eed02c95c4f561fadf177ad81579659e9ce2507`.
-For a maintainer refresh, use the shared exporter from an independently
-reviewed local Platform source commit and verify the manifest against its
-recorded pin before replacing `web/platform-ui/theme.css` and
-`web/platform-ui/components.json`. The source bundle and attribution are
-included in the ordinary Workboard package; `cargo test --locked` checks
-the embedded bytes and source pin.
+[Soulsteads Platform exporter](https://github.com/soulsteads/soulsteads-platform/blob/ea2e08ec4a86508fa34d7a32b639c0ee8504b59a/docs/component-distribution.md).
+The fixed `platform/` Git submodule pins reviewed revision
+`ea2e08ec4a86508fa34d7a32b639c0ee8504b59a`, with component `ui-theme` and
+independent manifest SHA-256
+`437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f`.
+
+For a trusted **fresh Git checkout**, run `bash scripts/verify-platform.sh`
+before building. It verifies the committed declaration and gitlink, fetches
+only that public Platform submodule over HTTPS, then verifies the committed
+snapshot without network access. CI uses this same gate. Do not run it on
+reused checkouts or use recursive submodule initialization.
+
+For a maintainer refresh, export from the independently reviewed local
+Platform commit, verify the resulting independent manifest pin, update the
+gitlink, `web/platform-ui/theme.css`, `web/platform-ui/components.json` and
+the checked-in verification pins together, then review the committed result.
+Ordinary Workboard source packages retain the generated bundle and
+attribution without needing the submodule. The package's
+`cargo test --locked --test web` checks the embedded bytes and source pin.
 
 Workboard serves the theme together with its product styles on the existing
 `/styles.css` route. Users do not need a Platform checkout, a separate
