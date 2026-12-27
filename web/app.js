@@ -527,9 +527,10 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   operation.busy = true;
   if (identity) operations.set(identity, operation);
   let accepted = false;
+  const focusedAction = form.contains(document.activeElement) && document.activeElement.matches('button[type="submit"]') ? document.activeElement : null;
   const retainedAction = command.op === "issue_review"
     ? form.querySelector(command.approved ? '[value="approve"]' : '[value="request_changes"]')
-    : command.op === "issue_transition" ? form.querySelector('button[type="submit"]') : null;
+    : command.op === "issue_transition" ? (focusedAction || form.querySelector('button[type="submit"]')) : null;
   const editable = [...form.querySelectorAll("input, textarea, select, button[data-disable-while-submitting]")].filter((input) => !input.disabled);
   for (const input of editable) input.disabled = true;
   if (target) detailDraft++;
@@ -1113,7 +1114,7 @@ function issueHandoff(issue, blocked, now) {
     return handoff("blocked", blocked ? "Unresolved dependency" : "Blocked status", issue.assignee ? assignee : "Unassigned");
   if (issue.state === "in_review" && issue.submission) {
     const review = issue.review?.submission_id === issue.submission.id ? issue.review : null;
-    if (review?.approved) return handoff("closure", "Approved · awaiting closure", "Active board agent", canManage ? "Inspect closure" : "Open submission");
+    if (review?.approved) return handoff("closure", "Approved · awaiting closure", issue.assignee ? assignee : "Active board agent", canManage && (issue.assignee || issue.kind === "epic") ? "Open to mark done" : "Open submission");
     if (review) return handoff("changes", "Changes requested", assignee,
       writerAgent && writerAgent.id === issue.assignee ? "Inspect requested changes" : "Open submission");
     if (issue.review) return handoff("evidence", "Review record needs verification", "Unknown", "Open submission",
@@ -1150,6 +1151,10 @@ function updateDetailHandoff(now) {
   for (const option of $("#detail-content").querySelectorAll('select[name="state"] option:is([value="done"], [value="in_progress"])')) {
     option.disabled = inactive;
   }
+  const close = $("#detail-content button[data-mark-done]");
+  if (close && !close.closest("form").hasAttribute("data-saving") && !close.closest("form").hasAttribute("data-accepted-revision")) {
+    close.disabled = inactive || detail.blockers.length > 0 || (detail.issue.kind !== "epic" && !detail.issue.assignee);
+  }
 }
 function renderMetrics(now = Date.now() + serverOffset) {
   const issues = snapshot.issues;
@@ -1159,7 +1164,7 @@ function renderMetrics(now = Date.now() + serverOffset) {
   const blocked = issues.filter((i) => i.state === "blocked").length;
   const expired = working.filter((i) => leaseExpired(i, now)).length;
   metricsExpired = expired;
-  const busy = new Set(inFlight.map((i) => i.assignee).filter(Boolean));
+  const busy = new Set(inFlight.filter((i) => i.state === "in_progress").map((i) => i.assignee).filter(Boolean));
   const metrics = [
     [
       "Total issues",
@@ -2686,7 +2691,8 @@ function issueTransitionForm(issue) {
   const inactive = inactiveAssignee(issue);
   if (issue.lease) return h("p", { className: "muted prose" }, inactive ? inactiveAssignmentHint
     : "The worker controls status while a lease exists. No lease credentials are available in this workspace.");
-  const canClose = issue.review?.approved && issue.review.submission_id === issue.submission?.id;
+  const canClose = issue.state === "in_review" && issue.review?.approved && issue.review.submission_id === issue.submission?.id
+    && (issue.kind === "epic" || issue.assignee) && !detail.blockers.length;
   const choices = (issueTransitions[issue.state] || []).filter((state) =>
     state !== "in_review" && (state !== "done" || (canClose && !inactive)) && (state !== "in_progress" || !inactive));
   if (!choices.length) return h("p", { className: "muted prose" }, "No state transitions are available.");
@@ -2700,7 +2706,11 @@ function issueTransitionForm(issue) {
         // Keyboard submission still fires on the focusable, aria-disabled
         // action while an unrelated draft delays readback.
         if (form.querySelector('button[aria-disabled="true"]')) return;
-        const state = formValue(form, "state");
+        const state = event.submitter?.value === "done" ? "done" : formValue(form, "state");
+        if (state === "done" && (!canClose || detail.blockers.length)) {
+          setManagementStatus(form, "Resolve dependencies and obtain current independent approval before closing.", "error");
+          return;
+        }
         if (inactiveAssignee(issue) && ["in_progress", "done"].includes(state)) {
           setManagementStatus(form, inactiveAssignmentHint);
           return;
@@ -2713,12 +2723,15 @@ function issueTransitionForm(issue) {
       },
     },
     h("h4", {}, "Status"),
+    canClose && !inactive ? h("p", { className: "management-hint" }, "Independent review approved this submission. Mark it done to close the issue.") : null,
     managementField(
       "Move to",
       h("select", { name: "state", "aria-label": "Move to" }, ...choices.map((state) => h("option", { value: state }, stateNames[state]))),
     ),
     h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
-    h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-secondary" }, "Update status")),
+    h("div", { className: "management-actions" },
+      h("button", { type: "submit", className: "management-secondary" }, "Update status"),
+      canClose && !inactive ? h("button", { type: "submit", value: "done", className: "management-primary", "data-mark-done": "" }, "Mark done") : null),
   );
 }
 function issueReviewForm(issue) {
