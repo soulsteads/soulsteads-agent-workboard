@@ -2306,3 +2306,6 @@ mod tests {
 
 #[cfg(all(test, feature = "postgres-tls-preview"))]
 mod tls_fixture;
+
+#[cfg(test)]
+mod http_transport_fixture;

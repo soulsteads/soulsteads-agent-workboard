@@ -44,6 +44,11 @@ jobs:
             --share-dir "$(pg_config --sharedir)" \
             --rust-test-binary "$binary" \
             --confirm-disposable-fixture
+          python3 -B scripts/qualify_workspace_postgres_http.py \
+            --bin-dir "$(pg_config --bindir)" \
+            --share-dir "$(pg_config --sharedir)" \
+            --rust-test-binary "$binary" \
+            --confirm-disposable-fixture
 
   disposable-native-tls:
     runs-on: ubuntu-24.04

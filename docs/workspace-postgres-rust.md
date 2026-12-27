@@ -137,6 +137,61 @@ typed project create path with a deliberately Repeatable Read session
 default; explicit Read Committed must refuse after the lock holder commits
 revocation and leave counter/items/history unchanged.
 
+## Actual controlled loopback Command transport
+
+The earlier `workspace_preview_http` integration tests exercise the isolated
+SQLite test router in process. This separate fixture sends **real HTTP** over
+a newly chosen literal loopback port to a test-only Axum handler using the
+existing `Command` wire type and the same sealed common Command adapter on
+both repositories. A bounded queue passes commands to a dedicated synchronous
+worker that owns its repository and private per-session adapters. No blocking
+PostgreSQL operation executes on an async HTTP runtime. Shutdown joins the
+fixture listener and worker; cluster shutdown is confirmed before cleanup.
+
+```bash
+cargo test --locked --features postgres-preview --lib --no-run
+python3 -B scripts/qualify_workspace_postgres_http.py \
+  --bin-dir /path/to/trusted/postgresql/bin \
+  --share-dir /path/to/matching/postgresql/share \
+  --rust-test-binary /path/to/printed/agent_workboard-test-executable \
+  --confirm-disposable-fixture
+```
+
+Before the listener exists, the trusted test host provisions synthetic humans,
+agents and a viewer in two separate workspaces, verifies their real pilot
+credentials and selects current scopes. The HTTP handler receives only
+fixture tokens mapped to these private preadmitted scopes. It has **no login,
+public enrollment, workspace-selection, actor assertion or raw lease token
+constructor**. Distinct cookie/bearer modes and exact fixture Origin checks
+model admission at the local transport, not the existing product auth or a
+new public authentication contract. The client uses a fixed literal loopback
+address, no proxy or redirects; user keys and production state are excluded.
+
+Each engine runs the same actual request sequence: create and list explicit
+projects; create same-key issues in two workspaces with exact fields; deny
+unsupported references and nonpermitted roles; readiness, explicit agent
+claim, evidence submission and distinct human approval; list/history and
+exact submission/approval readback. Other workspace IDs, same-key foreign
+receipts, old claim requests, wrong token/origin and raw legacy lease tokens
+must not grant authority. No public response includes a private lease proof.
+The trusted test host revokes and regrants membership on a separate database
+connection while an HTTP session still holds its old claim. Stale requests
+remain denied. The fixture then shuts down the listener and worker, opens a
+new database connection, creates fresh verified scopes and independent
+fixture tokens, and starts a new private listener. Retained approvals/history
+remain readable; pre-restart tokens and formerly held claims cannot act.
+Explicit current claim creates a replacement rather than auto-resuming work.
+
+This is controlled transport and restart/independent-connect qualification,
+not an actual production browser, CLI/MCP, external TLS, product login or
+cross-cluster restore. The separate actual backup/restore and verified TLS
+fixtures remain their own evidence. A real product handler still requires
+reviewed account/session/agent admission, explicit workspace selection,
+credential and scope revocation, lifecycle/recovery, bounded dispatch,
+audit/error/redaction policies, and native deployment qualification. No
+production route, public listener, service, default database or auth policy
+is changed.
+
 ## Disposable backup and restore acceptance
 
 The same actual Rust method test quiesces its synthetic worker connections,
