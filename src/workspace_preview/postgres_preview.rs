@@ -22,6 +22,11 @@ pub struct PgScope {
     workspace: WorkspaceId,
     revision: i64,
 }
+impl PgScope {
+    pub(super) fn actor_id(&self) -> PrincipalId {
+        self.actor.id
+    }
+}
 /// Private lease proof, bound to the originating logical store, workspace,
 /// worker and membership generation; it is not a substitute for current scope.
 /// No public constructor or serializable representation.
@@ -1275,12 +1280,12 @@ mod tests {
     // Actual lock wait proves the write starts before the trusted host revoke
     // commits. A current-membership refusal, not incidental SQL failure,
     // is required after the workspace lock is acquired.
-    fn held_lock_revocation(
+    fn held_lock_write(
         f: &Fixture,
         instance: Uuid,
         workspace: WorkspaceId,
         subject: PrincipalId,
-        scope: PgScope,
+        action: impl FnOnce(&mut PgRepository) -> std::result::Result<(), Error> + Send,
     ) {
         let mut writer = client(f, "workboard_runtime", &f.runtime);
         writer
@@ -1315,9 +1320,7 @@ mod tests {
         .unwrap();
         assert_eq!(tx.execute("UPDATE memberships SET active=0,revision=revision+1 WHERE workspace_id=$1 AND principal_id=$2", &[&workspace.as_text(),&subject.as_text()]).map_err(|_|Error::Storage).unwrap(),1);
         let result = std::thread::scope(|threads| {
-            let worker = threads.spawn(move || {
-                writer.create_work_item(&scope, "project", "ISOLATION-RACE", "same")
-            });
+            let worker = threads.spawn(move || action(&mut writer));
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let waited = loop {
                 let blocked:bool=tx.query_one("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted)", &[&pid]).map_err(|_|Error::Storage).unwrap().get(0);
@@ -1343,8 +1346,50 @@ mod tests {
             Err(Error::Storage) => panic!("ISOLATION_RED_STORAGE_INSTEAD_OF_CURRENT_DENIAL"),
             Err(_) => panic!("ISOLATION_RED_WRONG_ERROR"),
         };
-        let count:i64=control.query_one("SELECT count(*) FROM work_items WHERE workspace_id=$1 AND issue_key='ISOLATION-RACE'", &[&workspace.as_text()]).map_err(|_|Error::Storage).unwrap().get(0);
+    }
+    fn held_lock_revocation(
+        f: &Fixture,
+        instance: Uuid,
+        workspace: WorkspaceId,
+        subject: PrincipalId,
+        scope: PgScope,
+    ) {
+        held_lock_write(f, instance, workspace, subject, move |writer| {
+            writer
+                .create_work_item(&scope, "project", "ISOLATION-RACE", "same")
+                .map(|_| ())
+        });
+        let mut control = client(f, "fixture_admin", &f.admin);
+        let count:i64=control.query_one("SELECT count(*) FROM workboard_pg_preview.work_items WHERE workspace_id=$1 AND issue_key='ISOLATION-RACE'", &[&workspace.as_text()]).map_err(|_|Error::Storage).unwrap().get(0);
         assert_eq!(count, 0);
+    }
+    fn held_lock_project_revocation(
+        f: &Fixture,
+        instance: Uuid,
+        workspace: WorkspaceId,
+        subject: PrincipalId,
+        scope: PgProjectScope,
+    ) {
+        let mut control = client(f, "fixture_admin", &f.admin);
+        let project = scope.id().as_text();
+        let counts = |client: &mut Client| {
+            let row=client.query_one("SELECT (SELECT issued_count FROM workboard_pg_preview.project_catalog WHERE workspace_id=$1 AND id=$2),(SELECT count(*) FROM workboard_pg_preview.work_items WHERE workspace_id=$1 AND project_id=$2),(SELECT count(*) FROM workboard_pg_preview.work_history WHERE workspace_id=$1)", &[&workspace.as_text(),&project]).map_err(|_|Error::Storage).unwrap();
+            (
+                row.get::<_, i64>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, i64>(2),
+            )
+        };
+        let before = counts(&mut control);
+        held_lock_write(f, instance, workspace, subject, move |writer| {
+            writer
+                .create_project_issue(&scope, "stale project lock wait", fields())
+                .map(|_| ())
+        });
+        assert_eq!(counts(&mut control), before);
+        println!(
+            "PASS: typed project held-lock revoke denied with unchanged counter/items/history"
+        );
     }
     #[test]
     #[ignore = "requires confirmed disposable cluster via scripts/qualify_workspace_postgres_rust.py"]
@@ -1452,6 +1497,83 @@ mod tests {
             review_scenario!(sqlite, a, b, worker, viewer, reviewer);
         let (sqlite_project, sqlite_project_item, sqlite_project_submission, _) =
             project_scenario!(sqlite, a, b, worker, viewer, reviewer);
+        // Trusted fixture inserts a conflicting generic key *after* catalog
+        // creation, bypassing only the fixture's admission to force rollback
+        // after the actual typed counter UPDATE. No public bypass exists.
+        let sqlite_selected = sqlite.select_project(&worker, "ALPHA").unwrap();
+        let sqlite_counter: i64 = sqlite
+            .conn
+            .query_row(
+                "SELECT issued_count FROM project_catalog WHERE workspace_id=?1 AND id=?2",
+                params![wa.as_text(), sqlite_project.as_text()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sqlite_counter, 2);
+        let collision = Uuid::new_v4().to_string();
+        sqlite.conn.execute("INSERT INTO work_items(workspace_id,id,project,issue_key,title,state,revision) VALUES(?1,?2,'fixture_collision','ALPHA-3','synthetic','ready',1)",params![wa.as_text(),collision]).unwrap();
+        let events: i64 = sqlite
+            .conn
+            .query_row("SELECT count(*) FROM work_history", [], |r| r.get(0))
+            .unwrap();
+        let rows: i64 = sqlite
+            .conn
+            .query_row("SELECT count(*) FROM work_items", [], |r| r.get(0))
+            .unwrap();
+        assert!(matches!(
+            sqlite.create_project_issue(&sqlite_selected, "collision", fields()),
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            sqlite
+                .conn
+                .query_row(
+                    "SELECT issued_count FROM project_catalog WHERE workspace_id=?1 AND id=?2",
+                    params![wa.as_text(), sqlite_project.as_text()],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            sqlite_counter
+        );
+        assert_eq!(
+            sqlite
+                .conn
+                .query_row("SELECT count(*) FROM work_history", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            events
+        );
+        assert_eq!(
+            sqlite
+                .conn
+                .query_row("SELECT count(*) FROM work_items", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            rows
+        );
+        sqlite
+            .conn
+            .execute(
+                "DELETE FROM work_items WHERE workspace_id=?1 AND id=?2",
+                params![wa.as_text(), collision],
+            )
+            .unwrap();
+        assert_eq!(
+            sqlite
+                .create_project_issue(&sqlite_selected, "after collision", fields())
+                .unwrap()
+                .key,
+            "ALPHA-3"
+        );
+        let sqlite_command = compat::cross_engine_fixture::run(
+            &mut sqlite,
+            a.clone(),
+            worker.clone(),
+            reviewer.clone(),
+            viewer.clone(),
+            b.clone(),
+            &f.root.join("sqlite-command-legacy"),
+        );
         // Actual expiry, not a fabricated caller clock.
         let expiry_item = sqlite
             .create_work_item(&a, "project", "EXPIRED-1", "same")
@@ -1509,6 +1631,8 @@ mod tests {
             .unwrap();
         sqlite.revoke(&a, actors[2].0).unwrap();
         sqlite.share(&a, actors[2].0, Role::Member).unwrap();
+        let current_worker = sqlite.select_scope(&sw, wa).unwrap();
+        sqlite_command.verify_regrant(&mut sqlite, current_worker);
         assert!(matches!(
             sqlite.approve_work(&reviewer, held, submission, 3, "stale worker"),
             Err(Error::Unavailable)
@@ -1615,7 +1739,7 @@ mod tests {
                 .create_project_issue(&sqlite_restored_project, "restored", fields())
                 .unwrap()
                 .key,
-            "ALPHA-3"
+            "ALPHA-4"
         );
         let positive = sqlite_restored
             .create_work_item(&restored_a, "project", "RESTORED-POSITIVE", "same")
@@ -1674,6 +1798,45 @@ mod tests {
         let (approved, approved_submission) = review_scenario!(pg, a, b, worker, viewer, reviewer);
         let (pg_project, pg_project_item, pg_project_submission, foreign_project) =
             project_scenario!(pg, a, b, worker, viewer, reviewer);
+        let selected = pg.select_project(&worker, "ALPHA").unwrap();
+        let before_collision = snapshot(&mut control);
+        let collision = Uuid::new_v4().to_string();
+        control.execute("INSERT INTO work_items(workspace_id,id,project,issue_key,title,state,revision) VALUES($1,$2,'fixture_collision','ALPHA-3','synthetic','ready',1)", &[&wa.as_text(),&collision]).map_err(|_|Error::Storage).unwrap();
+        let with_collision = snapshot(&mut control);
+        assert!(matches!(
+            pg.create_project_issue(&selected, "collision", fields()),
+            Err(Error::Unavailable)
+        ));
+        assert!(
+            snapshot(&mut control) == with_collision,
+            "post-counter collision changed rows/counter/history/ACL"
+        );
+        control
+            .execute(
+                "DELETE FROM work_items WHERE workspace_id=$1 AND id=$2",
+                &[&wa.as_text(), &collision],
+            )
+            .map_err(|_| Error::Storage)
+            .unwrap();
+        assert!(
+            snapshot(&mut control) == before_collision,
+            "trusted sentinel removal changed other rows"
+        );
+        assert_eq!(
+            pg.create_project_issue(&selected, "after collision", fields())
+                .unwrap()
+                .key,
+            "ALPHA-3"
+        );
+        let pg_command = compat::cross_engine_fixture::run(
+            &mut pg,
+            a.clone(),
+            worker.clone(),
+            reviewer.clone(),
+            viewer.clone(),
+            b.clone(),
+            &f.root.join("postgres-command-legacy"),
+        );
         let stale_project = pg.select_project(&worker, "ALPHA").unwrap();
         // Actual composite workspace/project/key FK under the restricted
         // application role: foreign ID and mismatched key must fail, not
@@ -1772,6 +1935,7 @@ mod tests {
             Err(Error::Unavailable)
         ));
         let fresh = pg.select_scope(&pw, wa).unwrap();
+        pg_command.verify_regrant(&mut pg, fresh.clone());
         assert!(matches!(
             pg.create_project_issue(&stale_project, "stale", fields()),
             Err(Error::Unavailable)
@@ -1800,8 +1964,8 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         keys.sort_unstable();
-        assert_eq!(keys, vec!["ALPHA-3", "ALPHA-4"]);
-        assert_eq!(pg.list_project_issues(&fresh_project).unwrap().len(), 4);
+        assert_eq!(keys, vec!["ALPHA-4", "ALPHA-5"]);
+        assert_eq!(pg.list_project_issues(&fresh_project).unwrap().len(), 5);
         assert!(matches!(
             pg.renew_work_claim(&worker, &stale_claim, 120),
             Err(Error::Unavailable)
@@ -2084,14 +2248,14 @@ mod tests {
                 .list_project_issues(&restored_project)
                 .unwrap()
                 .len(),
-            4
+            5
         );
         assert_eq!(
             restored
                 .create_project_issue(&restored_project, "restored", fields())
                 .unwrap()
                 .key,
-            "ALPHA-5"
+            "ALPHA-6"
         );
         let positive = restored
             .create_work_item(&owner_scope, "project", "RESTORED-POSITIVE", "same")
@@ -2132,7 +2296,11 @@ mod tests {
         println!(
             "PASS: actual pg_dump/pg_restore rows, ACLs, fresh origin, held state and original database; closed SQLite file restore"
         );
+        println!(
+            "PASS: same actual Command projection and legacy controls on SQLite and PostgreSQL; private claims, regrant denial and post-counter collision rollback"
+        );
         held_lock_revocation(&f, instance, wa, actors[4].0, reviewer);
+        held_lock_project_revocation(&f, instance, wa, actors[2].0, fresh_project);
     }
 }
 

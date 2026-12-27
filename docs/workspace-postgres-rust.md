@@ -36,8 +36,11 @@ in Backlog; a scoped exact-revision transition makes them Ready, then the prior
 claim/submission/independent approval lifecycle applies. Epic work is not
 claimable, Subtask is unsupported; references absent from the typed pilot are
 not inferred. Storage approval remains a recorded approval, not a production
-Done transition. The existing SQLite command projection remains SQLite-only;
-common command adapter parity is a separate next step.
+Done transition. The common command projection now uses a sealed narrow
+backend trait. Its concrete SQLite `CompatibilityAdapter` alias preserves
+the existing call sites and command semantics; a separate
+`PgCompatibilityAdapter` alias uses the actual PostgreSQL repository. Neither
+exposes a product route or provides a database connection constructor.
 
 The PostgreSQL preview explicitly includes the store marker and worker
 membership generation in the private in-process lease. A new connection to
@@ -100,6 +103,39 @@ logical database cloned within the same private cluster with identical rows
 but a fresh marker (foreign lease and scope must be denied). No preexisting
 or production database is cloned. Ordinary test runs ignore this explicit
 cluster test.
+
+## Same actual Command contract on both repositories
+
+The adapter accepts the existing typed `Command` values, not a second command
+format. Its supported operations and projection fields remain identical to
+the earlier SQLite adapter, including project create/list, issue create/get/list,
+Backlog→Ready, explicit claim, evidence submit, independent approval and
+issue-local events/readback. The private scope and claim types are distinct
+for each database; claim handles remain in the trusted adapter instance and
+are not serialized. New selection does not inherit old claims. The backend
+trait is sealed to these reviewed internal repositories. It does not accept
+caller-created implementations or authority inferred from an issue ID.
+
+In the real dual-engine fixture a common command scenario runs once against
+each typed repository and compares both with separate actual legacy
+`Store::execute` controls. It checks supported input fields, default priority,
+exact generated key, state/revision, evidence/review readbacks and event action
+labels; no invented timestamps, relationships, raw lease tokens or external
+outcome verification. Same-name project and issue in a different workspace
+remain separate; viewer writes, unsupported assignee/parent/sprint/Subtask,
+legacy lease tokens, automatic selection, unsupported filters, wrong review,
+self-review and stale scope/claim replays refuse. Explicit fresh regrant can
+acquire a new lease, not reuse the old object's authority.
+
+The fixture also uses a trusted, disposable control connection to insert a
+synthetic conflicting key **after** catalog creation, forcing the actual typed
+create transaction to encounter a collision after its counter update. Both
+engines must roll back the counter and history; removal of that fixture-only
+sentinel then allows the expected next key. No product or adapter bypass is
+introduced. A separate actual PostgreSQL lock-wait revoke test exercises the
+typed project create path with a deliberately Repeatable Read session
+default; explicit Read Committed must refuse after the lock holder commits
+revocation and leave counter/items/history unchanged.
 
 ## Disposable backup and restore acceptance
 
@@ -215,7 +251,8 @@ fixed loopback host address controls the actual network connection.
 
 The allowed path opens the real typed repository, checks the actual PostgreSQL
 TLS session, authenticates the synthetic owner and worker and executes an
-issue/claim/submission/independent approval lifecycle. The negative controls
+explicit project catalog/select, Backlog→Ready, claim, submission and
+independent approval lifecycle with exact project fields. The negative controls
 try a wrong CA, wrong hostname and a deliberate test-only plaintext attempt;
 none may construct a repository. A positive control reconnects and verifies
 unchanged history. The fixture then stops its own cluster, presents the

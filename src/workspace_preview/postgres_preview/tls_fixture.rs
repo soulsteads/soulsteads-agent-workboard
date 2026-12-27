@@ -70,6 +70,17 @@ fn checked_repository(f: &Fixture, instance: Uuid) -> PgRepository {
     // proof that the driver and peer negotiated it, not only TLS encryption.
     PgRepository::new(client, instance).unwrap()
 }
+fn project_fields() -> ProjectIssueFields {
+    ProjectIssueFields {
+        kind: crate::model::IssueKind::Story,
+        description: "TLS synthetic project detail".into(),
+        acceptance_criteria: vec!["verified".into()],
+        labels: vec!["fixture".into()],
+        estimate: Some(1.5),
+        priority: crate::model::Priority::Medium,
+        metadata: std::collections::BTreeMap::new(),
+    }
+}
 #[test]
 #[ignore = "requires explicit generated-CA isolated fixture via scripts/qualify_workspace_postgres_tls.py"]
 fn verified_tls_fixture() {
@@ -113,17 +124,41 @@ fn verified_tls_fixture() {
         let items = repo.list_work_items(&scope).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].state, WorkState::Approved);
-        assert_eq!(repo.work_history(&scope, items[0].id).unwrap().len(), 4);
+        let project = repo.select_project(&scope, "TLS").unwrap();
+        assert_eq!(
+            repo.read_project_issue(&project, items[0].id)
+                .unwrap()
+                .fields,
+            Some(project_fields())
+        );
+        assert_eq!(repo.work_history(&scope, items[0].id).unwrap().len(), 5);
         println!(
             "PASS: valid TLS restored after expired-certificate refusal; exact history retained"
         );
         return;
     }
     assert!(repo.list_work_items(&scope).unwrap().is_empty());
-    let id = repo
-        .create_work_item(&scope, "fixture", "TLS-1", "synthetic")
+    let project = repo
+        .create_project(
+            &scope,
+            crate::model::Project {
+                key: "TLS".into(),
+                name: "Synthetic TLS project".into(),
+                description: "verified transport".into(),
+            },
+        )
         .unwrap();
-    let claim = repo.claim_work_item(&work_scope, id, 1, 120).unwrap();
+    let selected = repo.select_project_id(&work_scope, project.id).unwrap();
+    let issue = repo
+        .create_project_issue(&selected, "synthetic", project_fields())
+        .unwrap();
+    assert_eq!(issue.key, "TLS-1");
+    assert_eq!(issue.state, WorkState::Backlog);
+    assert_eq!(issue.fields, Some(project_fields()));
+    let id = issue.id;
+    let ready = repo.ready_project_issue(&selected, id, 1).unwrap();
+    assert_eq!(ready.state, WorkState::Ready);
+    let claim = repo.claim_work_item(&work_scope, id, 2, 120).unwrap();
     let evidence = [WorkEvidence {
         reference: "fixture-result".into(),
         summary: "synthetic".into(),
@@ -131,7 +166,7 @@ fn verified_tls_fixture() {
     let submitted = repo
         .submit_work(&work_scope, &claim, "done", &evidence)
         .unwrap();
-    repo.approve_work(&scope, id, submitted, 3, "independent")
+    repo.approve_work(&scope, id, submitted, 4, "independent")
         .unwrap();
     assert_eq!(
         repo.read_work_submission(&scope, id, submitted)
@@ -143,9 +178,9 @@ fn verified_tls_fixture() {
         repo.read_work_approval(&scope, id, submitted)
             .unwrap()
             .revision,
-        4
+        5
     );
-    assert_eq!(repo.work_history(&scope, id).unwrap().len(), 4);
+    assert_eq!(repo.work_history(&scope, id).unwrap().len(), 5);
     assert!(matches!(
         connect(&f, SERVER_NAME, "wrong-ca.pem"),
         Err(Error::Storage)
@@ -177,8 +212,13 @@ fn verified_tls_fixture() {
         control.read_work_item(&scope, id).unwrap().state,
         WorkState::Approved
     );
-    assert_eq!(control.work_history(&scope, id).unwrap().len(), 4);
+    assert_eq!(control.work_history(&scope, id).unwrap().len(), 5);
+    let project = control.select_project(&scope, "TLS").unwrap();
+    assert_eq!(
+        control.read_project_issue(&project, id).unwrap().fields,
+        Some(project_fields())
+    );
     println!(
-        "PASS: verified TLS + required SCRAM channel binding; real typed lifecycle; wrong CA/hostname/plaintext denied; positive reconnect unchanged"
+        "PASS: verified TLS + required SCRAM channel binding; real typed project lifecycle; wrong CA/hostname/plaintext denied; positive reconnect unchanged"
     );
 }

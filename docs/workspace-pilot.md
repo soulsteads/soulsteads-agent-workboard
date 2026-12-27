@@ -255,9 +255,11 @@ is retained on its separate draft stack. This convergence candidate combines
 both parent trees and implements the same composite project/issue FKs,
 workspace-local keys, scoped counter updates, Backlog/Ready and exact fields
 in the optional [PostgreSQL v4 storage fixture](workspace-postgres-rust.md).
-The existing actual legacy command comparison remains SQLite-only; the
-shared command adapter and production paths are separate work. No migration
-or public product backend is provided.
+The separate shared command adapter candidate runs the same narrow typed
+projection on SQLite and PostgreSQL and compares both with actual isolated
+legacy commands. The concrete SQLite alias remains unchanged; production
+paths, full legacy wire compatibility, real accounts and deployment remain
+separate. No migration or public product backend is provided.
 
 ## Work still required before a user-facing mode
 

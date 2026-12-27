@@ -1,4 +1,4 @@
-//! Narrow compatibility projection for the internal SQLite workspace pilot.
+//! Narrow compatibility projection shared by the internal workspace pilots.
 //! It accepts selected real Workboard Command variants, never registers them
 //! on the product router, and deliberately does not pretend to return Issue
 //! or Event where the pilot has no persisted fields.
@@ -207,13 +207,237 @@ pub enum CompatibilityResponse {
     },
 }
 
-/// Trusted in-process holder of an already verified scope and private claim
-/// objects. Not deserializable and no caller actor, scope, or lease token
-/// constructor. A new selected scope has no claim objects from a prior one.
-pub struct CompatibilityAdapter {
-    scope: WorkspaceScope,
-    claims: BTreeMap<String, WorkClaim>,
+// Sealed, narrow storage contract: only the two reviewed internal typed
+// repositories can back this command projection. No caller-defined authority.
+mod sealed {
+    pub trait Sealed {}
 }
+pub trait PreviewBackend: sealed::Sealed {
+    type Scope;
+    type ProjectScope;
+    type Claim;
+    fn actor_id(scope: &Self::Scope) -> PrincipalId;
+    fn claim_revision(claim: &Self::Claim) -> i64;
+    fn claim_expiry(claim: &Self::Claim) -> i64;
+    fn list_work_items(&mut self, scope: &Self::Scope)
+    -> std::result::Result<Vec<WorkItem>, Error>;
+    fn create_project(
+        &mut self,
+        scope: &Self::Scope,
+        project: Project,
+    ) -> std::result::Result<ProjectRecord, Error>;
+    fn list_projects(
+        &mut self,
+        scope: &Self::Scope,
+    ) -> std::result::Result<Vec<ProjectRecord>, Error>;
+    fn select_project(
+        &mut self,
+        scope: &Self::Scope,
+        key: &str,
+    ) -> std::result::Result<Self::ProjectScope, Error>;
+    fn select_project_id(
+        &mut self,
+        scope: &Self::Scope,
+        id: ProjectId,
+    ) -> std::result::Result<Self::ProjectScope, Error>;
+    fn create_project_issue(
+        &mut self,
+        scope: &Self::ProjectScope,
+        title: &str,
+        fields: ProjectIssueFields,
+    ) -> std::result::Result<WorkItem, Error>;
+    fn ready_project_issue(
+        &mut self,
+        scope: &Self::ProjectScope,
+        id: WorkItemId,
+        revision: i64,
+    ) -> std::result::Result<WorkItem, Error>;
+    fn claim_work_item(
+        &mut self,
+        scope: &Self::Scope,
+        id: WorkItemId,
+        revision: i64,
+        seconds: i64,
+    ) -> std::result::Result<Self::Claim, Error>;
+    fn submit_work(
+        &mut self,
+        scope: &Self::Scope,
+        claim: &Self::Claim,
+        summary: &str,
+        evidence: &[WorkEvidence],
+    ) -> std::result::Result<SubmissionId, Error>;
+    fn approve_work(
+        &mut self,
+        scope: &Self::Scope,
+        id: WorkItemId,
+        submission: SubmissionId,
+        revision: i64,
+        note: &str,
+    ) -> std::result::Result<(), Error>;
+    fn work_history(
+        &mut self,
+        scope: &Self::Scope,
+        id: WorkItemId,
+    ) -> std::result::Result<Vec<WorkEvent>, Error>;
+    fn read_work_submission(
+        &mut self,
+        scope: &Self::Scope,
+        id: WorkItemId,
+        submission: SubmissionId,
+    ) -> std::result::Result<WorkSubmission, Error>;
+    fn read_work_approval(
+        &mut self,
+        scope: &Self::Scope,
+        id: WorkItemId,
+        submission: SubmissionId,
+    ) -> std::result::Result<WorkApproval, Error>;
+}
+macro_rules! backend {
+    ($repo:ty,$scope:ty,$project:ty,$claim:ty,$actor:expr) => {
+        impl sealed::Sealed for $repo {}
+        impl PreviewBackend for $repo {
+            type Scope = $scope;
+            type ProjectScope = $project;
+            type Claim = $claim;
+            fn actor_id(scope: &Self::Scope) -> PrincipalId {
+                ($actor)(scope)
+            }
+            fn claim_revision(claim: &Self::Claim) -> i64 {
+                claim.revision()
+            }
+            fn claim_expiry(claim: &Self::Claim) -> i64 {
+                claim.expires_at()
+            }
+            fn list_work_items(
+                &mut self,
+                scope: &Self::Scope,
+            ) -> std::result::Result<Vec<WorkItem>, Error> {
+                <$repo>::list_work_items(self, scope)
+            }
+            fn create_project(
+                &mut self,
+                scope: &Self::Scope,
+                project: Project,
+            ) -> std::result::Result<ProjectRecord, Error> {
+                <$repo>::create_project(self, scope, project)
+            }
+            fn list_projects(
+                &mut self,
+                scope: &Self::Scope,
+            ) -> std::result::Result<Vec<ProjectRecord>, Error> {
+                <$repo>::list_projects(self, scope)
+            }
+            fn select_project(
+                &mut self,
+                scope: &Self::Scope,
+                key: &str,
+            ) -> std::result::Result<Self::ProjectScope, Error> {
+                <$repo>::select_project(self, scope, key)
+            }
+            fn select_project_id(
+                &mut self,
+                scope: &Self::Scope,
+                id: ProjectId,
+            ) -> std::result::Result<Self::ProjectScope, Error> {
+                <$repo>::select_project_id(self, scope, id)
+            }
+            fn create_project_issue(
+                &mut self,
+                scope: &Self::ProjectScope,
+                title: &str,
+                fields: ProjectIssueFields,
+            ) -> std::result::Result<WorkItem, Error> {
+                <$repo>::create_project_issue(self, scope, title, fields)
+            }
+            fn ready_project_issue(
+                &mut self,
+                scope: &Self::ProjectScope,
+                id: WorkItemId,
+                revision: i64,
+            ) -> std::result::Result<WorkItem, Error> {
+                <$repo>::ready_project_issue(self, scope, id, revision)
+            }
+            fn claim_work_item(
+                &mut self,
+                scope: &Self::Scope,
+                id: WorkItemId,
+                revision: i64,
+                seconds: i64,
+            ) -> std::result::Result<Self::Claim, Error> {
+                <$repo>::claim_work_item(self, scope, id, revision, seconds)
+            }
+            fn submit_work(
+                &mut self,
+                scope: &Self::Scope,
+                claim: &Self::Claim,
+                summary: &str,
+                evidence: &[WorkEvidence],
+            ) -> std::result::Result<SubmissionId, Error> {
+                <$repo>::submit_work(self, scope, claim, summary, evidence)
+            }
+            fn approve_work(
+                &mut self,
+                scope: &Self::Scope,
+                id: WorkItemId,
+                submission: SubmissionId,
+                revision: i64,
+                note: &str,
+            ) -> std::result::Result<(), Error> {
+                <$repo>::approve_work(self, scope, id, submission, revision, note)
+            }
+            fn work_history(
+                &mut self,
+                scope: &Self::Scope,
+                id: WorkItemId,
+            ) -> std::result::Result<Vec<WorkEvent>, Error> {
+                <$repo>::work_history(self, scope, id)
+            }
+            fn read_work_submission(
+                &mut self,
+                scope: &Self::Scope,
+                id: WorkItemId,
+                submission: SubmissionId,
+            ) -> std::result::Result<WorkSubmission, Error> {
+                <$repo>::read_work_submission(self, scope, id, submission)
+            }
+            fn read_work_approval(
+                &mut self,
+                scope: &Self::Scope,
+                id: WorkItemId,
+                submission: SubmissionId,
+            ) -> std::result::Result<WorkApproval, Error> {
+                <$repo>::read_work_approval(self, scope, id, submission)
+            }
+        }
+    };
+}
+backend!(
+    Repository,
+    WorkspaceScope,
+    ProjectScope,
+    WorkClaim,
+    |scope: &WorkspaceScope| scope.actor.id()
+);
+#[cfg(feature = "postgres-preview")]
+backend!(
+    postgres_preview::PgRepository,
+    postgres_preview::PgScope,
+    postgres_preview::PgProjectScope,
+    postgres_preview::PgClaim,
+    |scope: &postgres_preview::PgScope| scope.actor_id()
+);
+
+/// Trusted in-process holder of an already verified scope and backend-specific
+/// private claims. Neither credentials nor leases can be deserialized here.
+/// A new selected scope has no claim objects from a prior one.
+pub struct ScopedCompatibilityAdapter<B: PreviewBackend> {
+    scope: B::Scope,
+    claims: BTreeMap<String, B::Claim>,
+}
+/// Existing concrete SQLite compatibility adapter, preserving its call sites.
+pub type CompatibilityAdapter = ScopedCompatibilityAdapter<Repository>;
+#[cfg(feature = "postgres-preview")]
+pub type PgCompatibilityAdapter = ScopedCompatibilityAdapter<postgres_preview::PgRepository>;
 
 fn scoped_item(rows: Vec<WorkItem>, key: &str) -> Result<WorkItem> {
     let mut matching = rows.into_iter().filter(|row| row.key == key);
@@ -254,8 +478,8 @@ fn check_filter(filter: &IssueFilter) -> Result<()> {
     Ok(())
 }
 
-impl CompatibilityAdapter {
-    pub fn new(scope: WorkspaceScope) -> Self {
+impl<B: PreviewBackend> ScopedCompatibilityAdapter<B> {
+    pub fn new(scope: B::Scope) -> Self {
         Self {
             scope,
             claims: BTreeMap::new(),
@@ -265,11 +489,7 @@ impl CompatibilityAdapter {
     /// Selects only supported actual Command variants. All resource lookup
     /// starts from one already scoped list; the subsequent domain mutation
     /// or detail read rechecks the exact membership and issue/lease revision.
-    pub fn execute(
-        &mut self,
-        db: &mut Repository,
-        command: Command,
-    ) -> Result<CompatibilityResponse> {
+    pub fn execute(&mut self, db: &mut B, command: Command) -> Result<CompatibilityResponse> {
         // Also denies an old selected scope even for a command this small
         // adapter doesn't support. No product-global or unscoped fallback.
         let visible = db.list_work_items(&self.scope)?;
@@ -398,8 +618,8 @@ impl CompatibilityAdapter {
                 }
                 let claim = db.claim_work_item(&self.scope, item.id, item.revision, seconds)?;
                 item.state = WorkState::Claimed;
-                item.revision = claim.revision();
-                let lease_expires_at = claim.expires_at();
+                item.revision = B::claim_revision(&claim);
+                let lease_expires_at = B::claim_expiry(&claim);
                 self.claims.insert(item.id.as_text(), claim);
                 // Committed mutation receipt, not a separate post-commit read
                 // that might fail after a successful claim.
@@ -426,7 +646,9 @@ impl CompatibilityAdapter {
                 let mut item = scoped_item(visible, &key)?;
                 let id = item.id.as_text();
                 let claim = self.claims.get(&id).ok_or(Error::Unavailable)?;
-                if claim.revision() != expected_revision || item.revision != expected_revision {
+                if B::claim_revision(claim) != expected_revision
+                    || item.revision != expected_revision
+                {
                     return Err(Error::Unavailable.into());
                 }
                 let work_evidence: Vec<_> = evidence
@@ -446,7 +668,7 @@ impl CompatibilityAdapter {
                     issue: item.into(),
                     submission: SubmissionProjection {
                         id: submission_id.as_text(),
-                        actor: self.scope.actor.id().as_text(),
+                        actor: B::actor_id(&self.scope).as_text(),
                         revision: expected_revision + 1,
                         summary,
                         evidence,
@@ -477,7 +699,7 @@ impl CompatibilityAdapter {
                     issue: item.into(),
                     review: ReviewProjection {
                         submission_id,
-                        actor: self.scope.actor.id().as_text(),
+                        actor: B::actor_id(&self.scope).as_text(),
                         revision: expected_revision + 1,
                         approved: true,
                         note,
@@ -513,7 +735,7 @@ impl CompatibilityAdapter {
     /// timestamp, snapshot, or artifact field.
     pub fn submission(
         &self,
-        db: &mut Repository,
+        db: &mut B,
         key: &str,
         submission: &str,
     ) -> Result<SubmissionProjection> {
@@ -524,12 +746,7 @@ impl CompatibilityAdapter {
     }
 
     /// Exact scoped stored approval readback, not an external outcome receipt.
-    pub fn review(
-        &self,
-        db: &mut Repository,
-        key: &str,
-        submission: &str,
-    ) -> Result<ReviewProjection> {
+    pub fn review(&self, db: &mut B, key: &str, submission: &str) -> Result<ReviewProjection> {
         let item = scoped_item(db.list_work_items(&self.scope)?, key)?;
         Ok(db
             .read_work_approval(&self.scope, item.id, SubmissionId::parse(submission)?)?
@@ -945,3 +1162,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "postgres-preview"))]
+pub(super) mod cross_engine_fixture;
