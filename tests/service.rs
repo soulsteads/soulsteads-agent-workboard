@@ -41,6 +41,63 @@ fn service_install_dry_run_renders_a_loopback_unit_without_creating_a_database()
 }
 
 #[test]
+fn service_install_keeps_a_host_settings_path_and_refuses_invalid_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("board.sqlite3");
+    let settings = dir.path().join("web profile.json");
+    let args = [
+        "--db",
+        database.to_str().unwrap(),
+        "service",
+        "install",
+        "--dry-run",
+        "--web-settings",
+        settings.to_str().unwrap(),
+    ];
+    std::fs::write(
+        &settings,
+        r#"{"schema_version":1,"product":"workboard","listen_port":8188}"#,
+    )
+    .unwrap();
+    let valid = output(&dir, &args);
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stdout)
+    );
+    let unit = String::from_utf8(valid.stdout).unwrap();
+    assert!(unit.contains(&format!(
+        "\"web\" \"--web-settings\" \"{}\"",
+        settings.display()
+    )));
+    assert!(!unit.contains("--listen"));
+    assert!(!database.exists());
+
+    for bad in [
+        r#"{"schema_version":1,"product":"workboard","listen_port":0}"#,
+        r#"{"schema_version":1,"product":"skillstore","listen_port":8188}"#,
+        r#"{"schema_version":1,"product":"workboard","listen_port":8188,"listen_port":8189}"#,
+        r#"{"schema_version":1,"product":"workboard","listen_port":8188,"bind":"0.0.0.0"}"#,
+    ] {
+        std::fs::write(&settings, bad).unwrap();
+        let failed = output(&dir, &args);
+        assert!(!failed.status.success());
+        let failed = output(
+            &dir,
+            &[
+                "--db",
+                database.to_str().unwrap(),
+                "web",
+                "--web-settings",
+                settings.to_str().unwrap(),
+            ],
+        );
+        assert!(!failed.status.success());
+        assert!(!database.exists());
+    }
+}
+
+#[test]
 fn service_install_writes_a_new_user_unit_without_touching_the_database() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("board.sqlite3");

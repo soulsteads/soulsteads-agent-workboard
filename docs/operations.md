@@ -569,7 +569,7 @@ key stay in place. Installing a background service is separate.
 
 `service install` writes one new unit for the real foreground `web` server. It
 uses the executable that invoked the installer, passes the exact absolute `--db`
-path as an argument, and binds the dashboard to `127.0.0.1:7878`. It never opens
+path as an argument, and binds the dashboard to `127.0.0.1:7878` by default. It never opens
 or creates the database, calls `systemctl`, enables, or starts a unit. The
 installer quotes systemd arguments itself; it does not use a shell. It refuses to
 overwrite an existing unit, including a link. Move or replace the executable only
@@ -584,10 +584,33 @@ launch. Its installation validates existing directories without provisioning
 missing ones. Preview remains write-free. Explicit database paths must be
 absolute so a restart cannot select a board from an arbitrary working
 directory; their parent must already be created and secured. SQLite creates
-the database and WAL sidecars when `web` runs. System configuration
-remains in the administrator's service arguments/environment; there is no
-Workboard config-file parser, and no SQLite data is stored beneath
-`/etc/soulsteads/workboard/`.
+the database and WAL sidecars when `web` runs. The administrator selects the
+database and credential sources using the service arguments and environment.
+
+### Optional listener settings
+
+On a current-source binary, save the following JSON to a host-owned file such
+as `$HOME/.soulsteads/workboard/web-settings.json`. Choose an unused local port
+between 1024 and 65535.
+
+```json
+{"schema_version":1,"product":"workboard","listen_port":7880}
+```
+
+```sh
+soulsteads-workboard web --web-settings "$HOME/.soulsteads/workboard/web-settings.json"
+soulsteads-workboard service install --user --dry-run \
+  --web-settings "$HOME/.soulsteads/workboard/web-settings.json"
+```
+
+The settings file selects the IPv4 loopback port. Foreground `web` accepts
+either `--web-settings` or an explicit `--listen`. To create a new service with
+the reviewed definition, repeat the installation command without
+`--dry-run`. For an existing service, first review the new definition, then
+change its `ExecStart` through your own systemd unit or override. The unit's
+account must be able to read the file. Later edits take effect at the next
+service restart. Update any reverse proxy, clients, or Manager health port
+enrollment to match.
 
 ### User service
 

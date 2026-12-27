@@ -2,12 +2,15 @@ mod account_cli;
 
 use agent_workboard::{Command, Store, accounts::Accounts, mcp, web};
 use clap::{Parser, Subcommand};
+use serde::Deserialize;
 use serde_json::json;
 use std::{
     ffi::CString,
     fs::{self, OpenOptions},
     io::Write,
     io::{self, Read},
+    net::{Ipv4Addr, SocketAddr},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -56,8 +59,12 @@ enum Mode {
     Mcp,
     /// Serve the read-only dashboard and authenticated agent HTTP API.
     Web {
-        #[arg(long, default_value = "127.0.0.1:7878")]
-        listen: std::net::SocketAddr,
+        /// Listener address (default: 127.0.0.1:7878).
+        #[arg(long, conflicts_with = "web_settings")]
+        listen: Option<SocketAddr>,
+        /// Read loopback listener settings from this JSON file.
+        #[arg(long)]
+        web_settings: Option<PathBuf>,
         /// Dedicated public HTTPS origin of the local TLS reverse proxy.
         #[arg(long, conflicts_with = "human_dev_allow_http_loopback")]
         human_origin: Option<String>,
@@ -77,24 +84,76 @@ enum Mode {
 #[derive(Subcommand)]
 enum ServiceCommand {
     /// Write a new unit only; it never enables, starts, or opens the database.
-    Install {
-        /// Install into the invoking user's systemd unit directory (the default).
-        #[arg(long)]
-        user: bool,
-        /// Install into /etc/systemd/system; requires --run-as and root privileges.
-        #[arg(long)]
-        system: bool,
-        /// Non-root account used by a system unit. Required with --system.
-        #[arg(long)]
-        run_as: Option<String>,
-        /// Print the unit instead of writing it.
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Install(ServiceInstall),
+}
+
+#[derive(clap::Args)]
+struct ServiceInstall {
+    /// Install into the invoking user's systemd unit directory (the default).
+    #[arg(long)]
+    user: bool,
+    /// Install into /etc/systemd/system; requires --run-as and root privileges.
+    #[arg(long)]
+    system: bool,
+    /// Non-root account used by a system unit. Required with --system.
+    #[arg(long)]
+    run_as: Option<String>,
+    /// Use this absolute listener settings path when the service starts.
+    #[arg(long)]
+    web_settings: Option<PathBuf>,
+    /// Print the unit instead of writing it.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 const UNIT_NAME: &str = "soulsteads-workboard.service";
 const SYSTEM_DATABASE: &str = "/var/lib/soulsteads/workboard/workboard.sqlite3";
+const DEFAULT_WEB_LISTEN: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7878);
+const MAX_WEB_SETTINGS_BYTES: u64 = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSettings {
+    schema_version: u8,
+    product: WebSettingsProduct,
+    listen_port: u16,
+}
+
+#[derive(Deserialize)]
+enum WebSettingsProduct {
+    #[serde(rename = "workboard")]
+    Workboard,
+}
+
+fn read_web_settings(path: &Path) -> Result<SocketAddr, serde_json::Value> {
+    let mut contents = Vec::new();
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| invalid("cannot open the web settings file"))?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(invalid("web settings must be a regular file"));
+    }
+    file.take(MAX_WEB_SETTINGS_BYTES + 1)
+        .read_to_end(&mut contents)
+        .map_err(|_| invalid("cannot read the web settings file"))?;
+    if contents.len() as u64 > MAX_WEB_SETTINGS_BYTES {
+        return Err(invalid("web settings exceed 4096 bytes"));
+    }
+    let WebSettings {
+        schema_version,
+        product: WebSettingsProduct::Workboard,
+        listen_port,
+    } = serde_json::from_slice(&contents).map_err(|_| invalid("invalid Workboard web settings"))?;
+    if schema_version != 1 || listen_port < 1024 {
+        return Err(invalid(
+            "web settings require schema version 1 and a port between 1024 and 65535",
+        ));
+    }
+    Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, listen_port)))
+}
 
 fn default_user_database() -> Result<PathBuf, serde_json::Value> {
     let home = std::env::var_os("HOME")
@@ -251,6 +310,7 @@ fn rendered_unit(
     actor: &str,
     system_user: Option<&str>,
     private_default: bool,
+    web_settings: Option<&Path>,
 ) -> Result<String, serde_json::Value> {
     let executable = executable
         .to_str()
@@ -271,7 +331,15 @@ fn rendered_unit(
     if private_default {
         arguments.push("--private-default-db");
     }
-    arguments.extend(["--actor", actor, "web", "--listen", "127.0.0.1:7878"]);
+    arguments.extend(["--actor", actor, "web"]);
+    if let Some(settings) = web_settings {
+        let settings = settings
+            .to_str()
+            .ok_or_else(|| invalid("web settings path must be valid UTF-8"))?;
+        arguments.extend(["--web-settings", settings]);
+    } else {
+        arguments.extend(["--listen", "127.0.0.1:7878"]);
+    }
     for argument in arguments {
         unit.push_str(&systemd_argument(argument));
         unit.push(' ');
@@ -310,23 +378,37 @@ fn install_service(
     database: &Path,
     private_default: bool,
     actor: &str,
-    user: bool,
-    system: bool,
-    run_as: Option<&str>,
-    dry_run: bool,
+    options: ServiceInstall,
 ) -> Result<(), serde_json::Value> {
+    let ServiceInstall {
+        user,
+        system,
+        run_as,
+        web_settings,
+        dry_run,
+    } = options;
     if user && system {
         return Err(invalid("choose at most one of --user and --system"));
     }
     if !database.is_absolute() {
         return Err(invalid("service install requires an absolute --db path"));
     }
+    if let Some(settings) = &web_settings {
+        if !settings.is_absolute() {
+            return Err(invalid(
+                "service install requires an absolute --web-settings path",
+            ));
+        }
+        read_web_settings(settings)?;
+    }
     let executable = std::env::current_exe().map_err(io_error)?;
     if !executable.is_absolute() {
         return Err(io_error("current executable path is not absolute"));
     }
     let (target, system_user) = if system {
-        let account = run_as.ok_or_else(|| invalid("--system requires --run-as USER"))?;
+        let account = run_as
+            .as_deref()
+            .ok_or_else(|| invalid("--system requires --run-as USER"))?;
         validated_system_account(account)?;
         if !dry_run && unsafe { libc::geteuid() } != 0 {
             return Err(invalid("--system installation requires root privileges"));
@@ -351,7 +433,14 @@ fn install_service(
         // directories only when it actually starts.
         prepare_user_database(database, false)?;
     }
-    let unit = rendered_unit(&executable, database, actor, system_user, private_default)?;
+    let unit = rendered_unit(
+        &executable,
+        database,
+        actor,
+        system_user,
+        private_default,
+        web_settings.as_deref(),
+    )?;
     if dry_run {
         print!("{unit}");
         return Ok(());
@@ -478,30 +567,24 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         return Ok(());
     }
     if let Mode::Service {
-        command:
-            ServiceCommand::Install {
-                user,
-                system,
-                run_as,
-                dry_run,
-            },
+        command: ServiceCommand::Install(options),
     } = args.mode
     {
-        let private_default = args.private_default_db || (args.db.is_none() && !system);
+        let private_default = args.private_default_db || (args.db.is_none() && !options.system);
         let database = match args.db {
             Some(path) => path,
-            None if system => PathBuf::from(SYSTEM_DATABASE),
+            None if options.system => PathBuf::from(SYSTEM_DATABASE),
             None => default_user_database()?,
         };
-        return install_service(
-            &database,
-            private_default,
-            &args.actor,
-            user,
-            system,
-            run_as.as_deref(),
-            dry_run,
-        );
+        return install_service(&database, private_default, &args.actor, options);
+    }
+    if let Mode::Web {
+        listen,
+        web_settings: Some(settings),
+        ..
+    } = &mut args.mode
+    {
+        *listen = Some(read_web_settings(settings)?);
     }
     if let Mode::Accounts(command) = args.mode {
         return command.run(args.human_auth_dir.as_deref(), args.api_key.is_some());
@@ -616,6 +699,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         }
         Mode::Web {
             listen,
+            web_settings: _,
             human_origin,
             human_dev_allow_http_loopback,
         } => {
@@ -630,7 +714,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             runtime
                 .block_on(web::serve_with_accounts(
                     store,
-                    listen,
+                    listen.unwrap_or(DEFAULT_WEB_LISTEN),
                     human,
                     human_origin,
                     human_dev_allow_http_loopback,
