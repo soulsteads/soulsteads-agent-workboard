@@ -239,7 +239,10 @@ fn safe_directory(path: &Path) -> Result<(), Error> {
 }
 
 fn private_file(path: &Path) -> Result<(), Error> {
-    let m = fs::symlink_metadata(path)?;
+    private_metadata(&fs::symlink_metadata(path)?)
+}
+
+fn private_metadata(m: &fs::Metadata) -> Result<(), Error> {
     if !m.is_file()
         || m.nlink() != 1
         || m.mode() & 0o777 != 0o600
@@ -248,6 +251,22 @@ fn private_file(path: &Path) -> Result<(), Error> {
         return Err(Error::InvalidStore);
     }
     Ok(())
+}
+
+// Test-only, thread-local seam after actual sidecar metadata is observed.
+// It never runs in an ordinary build or changes production path checks.
+#[cfg(test)]
+type SidecarObservationHook = Box<dyn FnOnce(&Path)>;
+#[cfg(test)]
+std::thread_local! {
+    static SIDECAR_OBSERVED: std::cell::RefCell<Option<SidecarObservationHook>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn sidecar_observed(path: &Path) {
+    let hook = SIDECAR_OBSERVED.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook(path);
+    }
 }
 
 fn path_check(path: &Path) -> Result<(), Error> {
@@ -265,7 +284,16 @@ fn path_check(path: &Path) -> Result<(), Error> {
     for suffix in ["-journal", "-wal", "-shm"] {
         let sidecar = parent.join(format!("{name}{suffix}"));
         match fs::symlink_metadata(&sidecar) {
-            Ok(_) => private_file(&sidecar)?,
+            Ok(metadata) => {
+                #[cfg(test)]
+                sidecar_observed(&sidecar);
+                // SQLite may remove a legitimate rollback journal when a
+                // competing writer commits. Validate the exact observed
+                // metadata once rather than statting its pathname again.
+                // Unsafe observed metadata still fails; this does not
+                // authorize path replacement by an untrusted host writer.
+                private_metadata(&metadata)?;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
@@ -754,6 +782,133 @@ mod tests {
             "Report"
         );
         assert_eq!(reopened.read_item(&ax, item_x).unwrap().title, "Report");
+    }
+
+    #[test]
+    fn concurrent_open_after_observed_rollback_journal_disappears() {
+        use std::sync::mpsc;
+        let (_dir, path) = fixture();
+        let mut db = Repository::create(&path).unwrap();
+        let owner = enrolled(&mut db, PrincipalKind::Human, "Owner");
+        let workspace = db.create_workspace(&owner, "Team").unwrap();
+        let scope = db.select_scope(&owner, workspace).unwrap();
+        let item = ItemId::new();
+        drop(db);
+        let identity = |path: &Path| {
+            let m = fs::symlink_metadata(path).unwrap();
+            (m.dev(), m.ino(), m.uid(), m.mode(), m.nlink())
+        };
+        let db_identity = identity(&path);
+        let parent_identity = identity(path.parent().unwrap());
+        let journal = path.with_file_name("workspace-pilot.sqlite3-journal");
+        let writer_path = path.clone();
+        let writer_journal = journal.clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let (committed_tx, committed_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut writer = Repository::open(&writer_path).unwrap();
+            let tx = writer
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute(
+                "INSERT INTO items(workspace_id,id,title) VALUES(?1,?2,'committed synthetic item')",
+                params![workspace.as_text(), item.as_text()],
+            )
+            .unwrap();
+            // Real SQLite rollback journal exists with its permitted private
+            // metadata while the write transaction remains uncommitted.
+            private_file(&writer_journal).unwrap();
+            ready_tx.send(()).unwrap();
+            observed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            tx.commit().unwrap();
+            assert!(!writer_journal.exists());
+            committed_tx.send(()).unwrap();
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        SIDECAR_OBSERVED.with(|slot| {
+            assert!(
+                slot.borrow_mut()
+                    .replace(Box::new(move |observed| {
+                        assert_eq!(observed, journal);
+                        observed_tx.send(()).unwrap();
+                        committed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                        assert!(
+                            !observed.exists(),
+                            "SQLite committed and removed observed journal"
+                        );
+                    }))
+                    .is_none()
+            );
+        });
+        // Exercise actual public open, not only a simulated stat helper.
+        let opened = Repository::open(&path);
+        writer.join().unwrap();
+        assert!(SIDECAR_OBSERVED.with(|slot| slot.borrow().is_none()));
+        let mut opened = match opened {
+            Ok(db) => db,
+            Err(Error::Storage) => panic!("SIDECAR_RED_STORAGE_AFTER_OBSERVED_JOURNAL_REMOVED"),
+            Err(error) => panic!("unexpected open error: {error}"),
+        };
+        assert_eq!(
+            opened.read_item(&scope, item).unwrap().title,
+            "committed synthetic item"
+        );
+        assert_eq!(identity(&path), db_identity);
+        assert_eq!(identity(path.parent().unwrap()), parent_identity);
+    }
+
+    #[test]
+    fn observed_unsafe_sidecars_fail_without_rewriting_database() {
+        let (_dir, path) = fixture();
+        drop(Repository::create(&path).unwrap());
+        let original = fs::read(&path).unwrap();
+        let identity = |path: &Path| {
+            let m = fs::symlink_metadata(path).unwrap();
+            (m.dev(), m.ino(), m.uid(), m.mode(), m.nlink())
+        };
+        let db_identity = identity(&path);
+        let parent_identity = identity(path.parent().unwrap());
+        let journal = path.with_file_name("workspace-pilot.sqlite3-journal");
+        fs::write(&journal, b"unsafe mode").unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
+        assert!(fs::read(&path).unwrap() == original);
+        fs::remove_file(&journal).unwrap();
+        let target = path.with_file_name("synthetic-sidecar-target");
+        fs::write(&target, b"sentinel").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &journal).unwrap();
+        assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
+        assert_eq!(fs::read(&target).unwrap(), b"sentinel");
+        assert!(fs::read(&path).unwrap() == original);
+        fs::remove_file(&journal).unwrap();
+        fs::hard_link(&target, &journal).unwrap();
+        assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
+        assert_eq!(fs::read(&target).unwrap(), b"sentinel");
+        assert!(fs::read(&path).unwrap() == original);
+        fs::remove_file(&journal).unwrap();
+        // An observed unsafe sidecar must still be refused even if the
+        // trusted fixture removes it before the check completes.
+        fs::write(&journal, b"unsafe disappearing").unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
+        SIDECAR_OBSERVED.with(|slot| {
+            assert!(
+                slot.borrow_mut()
+                    .replace(Box::new(move |observed| {
+                        assert_eq!(observed, journal);
+                        fs::remove_file(observed).unwrap();
+                    }))
+                    .is_none()
+            )
+        });
+        assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
+        assert!(SIDECAR_OBSERVED.with(|slot| slot.borrow().is_none()));
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(Repository::open(&path).is_ok());
+        assert_eq!(identity(&path), db_identity);
+        assert_eq!(identity(path.parent().unwrap()), parent_identity);
     }
 
     #[test]
