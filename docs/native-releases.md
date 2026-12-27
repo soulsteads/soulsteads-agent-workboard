@@ -47,6 +47,25 @@ scripts/build-deb.sh dist/debian
 The package uses the build host’s library ABI. Prefer a native release asset
 when installing rather than building the package yourself.
 
+## Shared web theme source pin
+
+The browser theme is an Apache-2.0 source bundle from the public
+[Soulsteads Platform exporter](https://github.com/soulsteads/soulsteads-platform/blob/f9efef3e5ef0945962360a83533f7fa8f66d9d33/docs/component-distribution.md).
+The reviewed source revision is `f9efef3e5ef0945962360a83533f7fa8f66d9d33`, with
+component `ui-theme` and exact manifest SHA-256
+`5dea3f5272d0effa833c82999eed02c95c4f561fadf177ad81579659e9ce2507`.
+For a maintainer refresh, use the shared exporter from an independently
+reviewed local Platform source commit and verify the manifest against its
+recorded pin before replacing `web/platform-ui/theme.css` and
+`web/platform-ui/components.json`. The source bundle and attribution are
+included in the ordinary Workboard package; `cargo test --locked` checks
+the embedded bytes and source pin.
+
+Workboard serves the theme together with its product styles on the existing
+`/styles.css` route. Users do not need a Platform checkout, a separate
+Platform dependency, an additional browser request or runtime network access
+to Platform.
+
 ## Apple Silicon CI smoke test
 
 The regular [CI workflow](../.github/workflows/ci.yml) also checks a native

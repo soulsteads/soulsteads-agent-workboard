@@ -278,7 +278,16 @@ fn router_with_access(
         )
         .route(
             "/styles.css",
-            get(|| async { asset("text/css; charset=utf-8", include_str!("../web/styles.css")) }),
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    concat!(
+                        include_str!("../web/platform-ui/theme.css"),
+                        "\n",
+                        include_str!("../web/styles.css"),
+                    ),
+                )
+            }),
         )
         .route(
             "/favicon.svg",
