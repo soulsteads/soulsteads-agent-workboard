@@ -1563,3 +1563,285 @@ fn explicit_host_enrollment_is_single_use_and_separate_from_session_authority() 
     );
     assert_eq!(client.read("/api/human/accounts", &session).status(), 401);
 }
+
+#[test]
+fn two_named_operators_manage_two_private_projects_without_crossing_agent_or_session_boundaries() {
+    // Current human Board Operator authority is board-wide, not a private
+    // project membership. Test that actual policy, not hypothetical tenancy.
+    const A: &str = "Synthetic planner alpha phrase only";
+    const B: &str = "Synthetic planner bravo phrase only";
+    let board = Board::new();
+    // Issue the code through the same production Accounts function as the
+    // terminal command; exercise the native listener's enrollment HTTP route.
+    let code = agent_workboard::accounts::Accounts::issue_enrollment(&board.path().join("humans"))
+        .unwrap();
+    let (server, http) = board.start_configured(&["--human-dev-allow-http-loopback"], true);
+    assert_eq!(
+        body(http.get("/api/human/enrollment", "")),
+        json!({"pending":true})
+    );
+    let request = json!({"code":code,"username":"operator","password":ADMIN});
+    let enrolled = http.post("/api/human/enroll", &http.origin, "", request.clone());
+    assert_eq!(enrolled.status(), 201);
+    assert!(enrolled.headers().get("Set-Cookie").is_none());
+    assert_eq!(
+        body(http.get("/api/human/enrollment", "")),
+        json!({"pending":false})
+    );
+    assert_eq!(
+        http.post("/api/human/enroll", &http.origin, "", request)
+            .status(),
+        400
+    );
+    for (name, role, password) in [
+        ("planner-a", "board-operator", A),
+        ("planner-b", "board-operator", B),
+        ("observer", "board-viewer", VIEWER),
+    ] {
+        board.ok(
+            &["--as", "operator", "create", name, role],
+            &format!("{ADMIN}\n{password}\n"),
+        );
+    }
+    let mut store = Store::open(board.path().join("board.sqlite3")).unwrap();
+    let mut machine_key = |id: &str| {
+        for command in [
+            json!({"op":"agent_register","id":id,"name":id}),
+            json!({"op":"api_key_create","agent":id,"label":"Disposable two-project fixture"}),
+        ] {
+            let result = store
+                .execute("reader", serde_json::from_value(command).unwrap())
+                .unwrap();
+            if let Some(key) = result["api_key"].as_str() {
+                return key.to_owned();
+            }
+        }
+        unreachable!()
+    };
+    let other_key = machine_key("other-owner");
+    let member_key = machine_key("shared-worker");
+    drop(store);
+
+    let a = http.sign_in("planner-a", A);
+    let b = http.sign_in("planner-b", B);
+    let viewer = http.sign_in("observer", VIEWER);
+    let admin = http.sign_in("operator", ADMIN);
+    assert!(a.cookie != b.cookie && a.binding != b.binding);
+    assert_eq!(
+        http.get_with("/api/overview", &a.cookie, Some(&b.binding))
+            .status(),
+        401
+    );
+    assert_eq!(
+        http.get_with("/api/overview", &b.cookie, Some(&a.binding))
+            .status(),
+        401
+    );
+
+    let send = |http: &Client, session: &BrowserSession, replay: &str, value: &Value| {
+        http.http
+            .post(format!("{}/api/human/commands", http.origin))
+            .header("Content-Type", "application/json")
+            .header("Cookie", &session.cookie)
+            .header("Origin", &http.origin)
+            .header(BINDING, &session.binding)
+            .header("Idempotency-Key", replay)
+            .send(value.to_string())
+            .unwrap()
+    };
+    let ok = |http: &Client, session: &BrowserSession, replay: &str, value: &Value| {
+        let reply = send(http, session, replay, value);
+        assert_eq!(reply.status(), 200);
+        body(reply)
+    };
+    let machine = |http: &Client, token: &str, path: &str| {
+        http.http
+            .get(format!("{}{path}", http.origin))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .unwrap()
+    };
+    let make_a =
+        json!({"op":"project_create_private_for","name":"Synthetic Alpha","owner":"reader"});
+    let make_b =
+        json!({"op":"project_create_private_for","name":"Synthetic Bravo","owner":"other-owner"});
+    assert_eq!(send(&http, &viewer, "create", &make_a).status(), 403);
+    assert_eq!(send(&http, &admin, "create", &make_b).status(), 403);
+    let pa = ok(&http, &a, "create", &make_a);
+    let pb = ok(&http, &b, "create", &make_b);
+    let project_a = pa["key"].as_str().unwrap();
+    let project_b = pb["key"].as_str().unwrap();
+    assert_ne!(project_a, project_b);
+    assert_eq!(pa["owner"], "reader");
+    assert_eq!(pb["owner"], "other-owner");
+    for (session, command, expected) in [(&a, &make_a, project_a), (&b, &make_b, project_b)] {
+        let replay = send(&http, session, "create", command);
+        assert_eq!(replay.status(), 200);
+        assert_eq!(&replay.headers()["idempotent-replayed"], "true");
+        assert_eq!(body(replay)["key"], expected);
+    }
+    let scope_a = format!("/api/overview?project={project_a}");
+    let scope_b = format!("/api/overview?project={project_b}");
+    let ia = ok(
+        &http,
+        &a,
+        "issue",
+        &json!({"op":"issue_create","project":project_a,"kind":"task","title":"Alpha task only","assignee":"reader"}),
+    );
+    let ib = ok(
+        &http,
+        &b,
+        "issue",
+        &json!({"op":"issue_create","project":project_b,"kind":"task","title":"Bravo task only","assignee":"other-owner"}),
+    );
+    let key_a = ia["key"].as_str().unwrap();
+    let key_b = ib["key"].as_str().unwrap();
+    let path_a = format!("/api/issues/{key_a}");
+    let path_b = format!("/api/issues/{key_b}");
+    assert_ne!(key_a, key_b);
+    let note_a = json!({"op":"comment_add","key":key_a,"body":"Alpha named operator note"});
+    let note_b = json!({"op":"comment_add","key":key_b,"body":"Bravo named operator note"});
+    assert_eq!(ok(&http, &a, "note", &note_a)["actor"], "human:planner-a");
+    assert_eq!(ok(&http, &b, "note", &note_b)["actor"], "human:planner-b");
+
+    // Operators really are board-wide. The selected project's issue data is
+    // scoped, but the project chooser and authorized detail include both.
+    for session in [&a, &b] {
+        for (scope, path, project, key, title, other_title, actor) in [
+            (
+                &scope_a,
+                &path_a,
+                project_a,
+                key_a,
+                "Alpha task only",
+                "Bravo task only",
+                "human:planner-a",
+            ),
+            (
+                &scope_b,
+                &path_b,
+                project_b,
+                key_b,
+                "Bravo task only",
+                "Alpha task only",
+                "human:planner-b",
+            ),
+        ] {
+            let overview = body(http.read(scope, session));
+            assert_eq!(overview["project"], project);
+            let projects = overview["projects"].as_array().unwrap();
+            assert!(projects.iter().any(|p| p["key"] == project_a));
+            assert!(projects.iter().any(|p| p["key"] == project_b));
+            assert_eq!(overview["issues"].as_array().unwrap().len(), 1);
+            assert_eq!(overview["issues"][0]["key"], key);
+            assert_eq!(overview["issues"][0]["title"], title);
+            assert!(!overview["issues"].to_string().contains(other_title));
+            let detail = body(http.read(path, session));
+            assert_eq!(detail["issue"]["key"], key);
+            let events = body(http.read(&format!("{path}/events"), session));
+            let comments: Vec<_> = events["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["action"] == "comment_added")
+                .collect();
+            assert_eq!(comments.len(), 1);
+            assert_eq!(comments[0]["actor"], actor);
+        }
+        assert_eq!(http.read("/api/human/accounts", session).status(), 403);
+    }
+    for (own, other, token) in [
+        (&path_a, &path_b, &board.key),
+        (&path_b, &path_a, &other_key),
+    ] {
+        assert_eq!(machine(&http, token, own).status(), 200);
+        assert_eq!(machine(&http, token, other).status(), 404);
+    }
+    for scope in [&scope_a, &scope_b, &path_a, &path_b] {
+        assert_eq!(http.read(scope, &viewer).status(), 404);
+        assert_eq!(http.read(scope, &admin).status(), 403);
+        assert_eq!(machine(&http, &member_key, scope).status(), 404);
+    }
+    let viewer_public = body(http.read("/api/overview?project=QA", &viewer));
+    assert_eq!(viewer_public["project"], "QA");
+    assert_eq!(viewer_public["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(viewer_public["projects"][0]["key"], "QA");
+    assert!(!viewer_public.to_string().contains("Synthetic Alpha"));
+    assert!(!viewer_public.to_string().contains("Synthetic Bravo"));
+    let cross_link = json!({"op":"link_add","source":key_a,"target":key_b,"kind":"relates_to"});
+    assert_eq!(send(&http, &a, "cross-link", &cross_link).status(), 400);
+
+    // Explicitly grant the same worker in both projects; revoking only Alpha
+    // must leave Bravo and its human/agent work intact.
+    for (session, project) in [(&a, project_a), (&b, project_b)] {
+        ok(
+            &http,
+            session,
+            "grant",
+            &json!({"op":"project_member_grant","project":project,"agent":"shared-worker"}),
+        );
+    }
+    assert_eq!(machine(&http, &member_key, &path_a).status(), 200);
+    assert_eq!(machine(&http, &member_key, &path_b).status(), 200);
+    ok(
+        &http,
+        &a,
+        "revoke",
+        &json!({"op":"project_member_revoke","project":project_a,"agent":"shared-worker"}),
+    );
+    assert_eq!(machine(&http, &member_key, &path_a).status(), 404);
+    assert_eq!(machine(&http, &member_key, &path_b).status(), 200);
+    assert_eq!(body(http.read(&scope_a, &a))["project_members"], json!([]));
+    assert_eq!(
+        body(http.read(&scope_b, &b))["project_members"],
+        json!(["shared-worker"])
+    );
+
+    // Local explicit human role change fences the old session and its replay,
+    // without revoking the independent operator or either agent owner.
+    board.ok(
+        &["--as", "operator", "set-role", "planner-a", "board-viewer"],
+        ADMIN,
+    );
+    assert_eq!(send(&http, &a, "note", &note_a).status(), 401);
+    assert_eq!(http.read(&path_a, &a).status(), 401);
+    let demoted = http.sign_in("planner-a", A);
+    assert_eq!(
+        http.read("/api/overview?project=QA", &demoted).status(),
+        200
+    );
+    assert_eq!(http.read(&path_a, &demoted).status(), 404);
+    assert_eq!(http.read(&path_b, &demoted).status(), 404);
+    assert_eq!(send(&http, &demoted, "note", &note_a).status(), 403);
+    assert_eq!(http.read(&path_b, &b).status(), 200);
+    let final_note =
+        json!({"op":"comment_add","key":key_b,"body":"Independent remaining operator"});
+    assert_eq!(
+        ok(&http, &b, "after-demotion", &final_note)["actor"],
+        "human:planner-b"
+    );
+    assert_eq!(machine(&http, &board.key, &path_a).status(), 200);
+    assert_eq!(machine(&http, &other_key, &path_b).status(), 200);
+    drop(server);
+
+    // Restart the real product with the same disposable native databases.
+    let (_server, http) = board.start_configured(&["--human-dev-allow-http-loopback"], true);
+    assert_eq!(http.read(&path_a, &a).status(), 401);
+    assert_eq!(http.read(&path_a, &demoted).status(), 404);
+    assert_eq!(http.read(&path_b, &b).status(), 200);
+    assert_eq!(machine(&http, &member_key, &path_a).status(), 404);
+    assert_eq!(machine(&http, &member_key, &path_b).status(), 200);
+    let retained = body(http.read(&format!("{path_b}/events"), &b));
+    let notes: Vec<_> = retained["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "comment_added")
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|e| e["actor"] == "human:planner-b"));
+    let replay = send(&http, &b, "after-demotion", &final_note);
+    assert_eq!(replay.status(), 200);
+    assert_eq!(&replay.headers()["idempotent-replayed"], "true");
+    assert_eq!(body(replay)["actor"], "human:planner-b");
+}
