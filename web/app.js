@@ -612,6 +612,21 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
     $("#reload-issue").disabled = Boolean($("#detail-content form[data-saving]"));
   }
 }
+function clearIssueDraft() {
+  const dialog = $("#create-issue-dialog");
+  if (dialog.open) dialog.close();
+  const form = $("#create-issue-form");
+  form.reset();
+  delete form.dataset.dirty;
+  form.elements.namedItem("project").value = "";
+  $("#create-issue-project-context").textContent = "";
+  $("#create-issue-criteria").replaceChildren();
+  $("#create-issue-labels").replaceChildren();
+  setManagementStatus(form, "");
+  replaceOptions(form.elements.namedItem("assignee"), [], "Unassigned");
+  replaceOptions(form.elements.namedItem("sprint"), [], "No sprint");
+  syncCreateSprintValidity();
+}
 function authPrompt(message = "") {
   if (writerAuthVersion === authVersion) {
     attentionFilters = attentionFiltersFrom();
@@ -631,12 +646,12 @@ function authPrompt(message = "") {
   setNotice($("#agent-roster-status"), "");
   sprintDrafts.clear();
   issueActionNotice = "";
-  if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
+  clearIssueDraft();
   $("#planning-tools").hidden = true;
   $("#project-link-recovery").hidden = true;
   setNotice($("#planning-status"), "");
   clearIssueCreateNotice();
-  for (const id of ["create-issue-form", "create-project-form", "create-sprint-form", "create-private-project-form", "private-project-members-form"]) {
+  for (const id of ["create-project-form", "create-sprint-form", "create-private-project-form", "private-project-members-form"]) {
     const form = $("#" + id);
     form.reset();
     setManagementStatus(form, "");
@@ -674,7 +689,17 @@ function authPrompt(message = "") {
   $("#metrics").replaceChildren();
   $("#board-summary-toggle").hidden = true;
   $("#board-summary-toggle").setAttribute("aria-expanded", "false");
+  $("#board-filter-toggle").setAttribute("aria-expanded", "false");
+  $("#board-filter-toggle span").textContent = "Filters";
   $("#board-status-jump").hidden = true;
+  $("#board-status-jump").options.length = 1;
+  $("#filters").hidden = true;
+  $("#search").value = $("#kind").value = "";
+  $("#open-only").checked = false;
+  $("#clear-filters").hidden = true;
+  $("#project").removeAttribute("title");
+  $("#attention-count").textContent = "";
+  replaceOptions($("#create-private-project-form select[name=owner]"), [], "Choose an active agent");
   $("#content").hidden = false;
   $("#content").replaceChildren(
     empty(
@@ -756,6 +781,7 @@ function updateSelectors() {
   if (!snapshot.projects.length)
     $("#project").append(h("option", { value: "" }, "No projects yet"));
   $("#project").value = selectedProject;
+  $("#project").title = $("#project").selectedOptions[0]?.textContent || "";
   replaceOptions(
     $("#assignee"),
     [
@@ -893,18 +919,7 @@ function discardUnavailableProject(project) {
   discardUnavailableDetail();
   sprintDrafts.delete(project);
   $("#create-sprint-form").reset();
-  const createDialog = $("#create-issue-dialog");
-  if (createDialog.open) createDialog.close();
-  const createForm = $("#create-issue-form");
-  createForm.reset();
-  delete createForm.dataset.dirty;
-  createForm.elements.namedItem("project").value = "";
-  $("#create-issue-project-context").textContent = "";
-  $("#create-issue-criteria").replaceChildren();
-  $("#create-issue-labels").replaceChildren();
-  setManagementStatus(createForm, "");
-  replaceOptions(createForm.elements.namedItem("sprint"), [], "No sprint");
-  syncCreateSprintValidity();
+  clearIssueDraft();
   $("#planning-tools").hidden = true;
   clearIssueCreateNotice();
   setNotice($("#planning-status"), "");
@@ -916,6 +931,7 @@ function discardUnavailableProject(project) {
   }
   // Leave the request scope intact for retries, not selected in the picker.
   $("#project").selectedIndex = -1;
+  $("#project").removeAttribute("title");
   $("#sprint").replaceChildren(h("option", { value: "" }, "All sprints"));
   $("#attention-sprint").replaceChildren(h("option", { value: "" }, "All sprints"));
   $("#metrics").replaceChildren();
@@ -1156,6 +1172,9 @@ function updateDetailHandoff(now) {
     close.disabled = inactive || detail.blockers.length > 0 || (detail.issue.kind !== "epic" && !detail.issue.assignee);
   }
 }
+function counted(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
 function renderMetrics(now = Date.now() + serverOffset) {
   const issues = snapshot.issues;
   const working = issues.filter(isWorkingIssue);
@@ -1169,14 +1188,14 @@ function renderMetrics(now = Date.now() + serverOffset) {
     [
       "Total issues",
       issues.length,
-      `${issues.filter((i) => i.kind === "epic").length} epics · ${issues.filter((i) => i.kind === "bug").length} bugs`,
+      `${counted(issues.filter((i) => i.kind === "epic").length, "epic")} · ${counted(issues.filter((i) => i.kind === "bug").length, "bug")}`,
       viewSymbols.board,
       false,
     ],
     [
       "Agents at work",
       busy.size,
-      `${snapshot.agents.filter((a) => a.active).length} active agents in the workspace`,
+      `${counted(snapshot.agents.filter((a) => a.active).length, "active agent")} in the workspace`,
       viewSymbols.agents,
       false,
     ],
@@ -1252,7 +1271,8 @@ function updateLeases() {
     node.textContent =
       seconds <= 0
         ? "◷ Lease expired · awaiting recovery"
-        : `◷ Lease · ${seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`} remaining`;
+        : `◷ Lease · ${seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
+          : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`} remaining`;
   });
 }
 function issueCard(issue) {
@@ -1305,10 +1325,27 @@ function jumpBoardToStatus(board, status) {
   if (!column) return;
   board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left;
 }
+// Move only the board, never the page or keyboard focus. Keep a manually
+// selected (even empty) column in place through background refreshes.
+function revealBoardMatch(board) {
+  if (!board) return;
+  const area = board.getBoundingClientRect();
+  const groups = Array.from(board.children).filter((column) => column.querySelector(".issue-card"));
+  if (groups.some((column) => {
+    const box = column.getBoundingClientRect();
+    return box.left >= area.left - 1 && box.right <= area.right + 1;
+  })) return;
+  if (groups.length) jumpBoardToStatus(board, groups[0].dataset.boardStatus);
+}
+function boardFilterKey() {
+  return JSON.stringify([$("#search").value, $("#assignee").value, $("#kind").value, selectedSprint, $("#open-only").checked]);
+}
+const renderedFilter = new WeakMap();
 function renderBoard() {
   const items = filteredIssues();
   const firstIssueActionFocused = document.activeElement?.id === "create-first-issue";
-  const firstBoardRender = !$(".board");
+  const previousBoard = $(".board");
+  const filters = boardFilterKey();
   const nav = $("#board-status-jump");
   nav.hidden = !items.length;
   if (nav.options.length === 1) {
@@ -1352,7 +1389,7 @@ function renderBoard() {
       ),
     );
   } else {
-    const oldScroll = $(".board")?.scrollLeft || 0;
+    const oldScroll = previousBoard?.scrollLeft || 0;
     const focused = pendingCreatedCard || document.activeElement?.dataset.focus;
     const board = h("div", {
       className: "board",
@@ -1372,7 +1409,7 @@ function renderBoard() {
           {
             className: "column",
             "data-board-status": state,
-            "aria-label": `${stateNames[state]}, ${group.length} issues`,
+            "aria-label": `${stateNames[state]}, ${counted(group.length, "issue")}`,
           },
           h(
             "div",
@@ -1391,6 +1428,8 @@ function renderBoard() {
     $("#content").replaceChildren(board);
     if (boardHadFocus) board.focus({ preventScroll: true });
     board.scrollLeft = oldScroll;
+    renderedFilter.set(board, filters);
+    if (!previousBoard || renderedFilter.get(previousBoard) !== filters) revealBoardMatch(board);
     if (focused) {
       const card = Array.from(board.querySelectorAll("[data-focus]"))
         .find((node) => node.dataset.focus === focused);
@@ -1403,11 +1442,10 @@ function renderBoard() {
   if (firstIssueActionFocused) {
     ($("#create-first-issue") || $(".issue-card") || $("#project"))?.focus({ preventScroll: true });
   }
-  if (firstBoardRender && mobileBoard.matches) {
-    const board = $(".board");
-    const firstStatus = states.find((state) => items.some((item) => item.state === state));
-    if (board && firstStatus && firstStatus !== states[0]) jumpBoardToStatus(board, firstStatus);
-  }
+  const activeFilters = [$("#assignee").value, $("#kind").value, selectedSprint, $("#open-only").checked].filter(Boolean).length;
+  const toggleText = activeFilters ? `Filters (${activeFilters})` : "Filters";
+  const toggle = $("#board-filter-toggle span");
+  if (toggle.textContent !== toggleText) toggle.textContent = toggleText;
   $("#clear-filters").hidden = !(
     $("#search").value ||
     $("#assignee").value ||
@@ -1900,7 +1938,7 @@ function render() {
     $("#issue-count"),
   );
   $("#section-note").textContent = note;
-  $("#filters").hidden = view !== "board";
+  $("#filters").hidden = view !== "board" || (!snapshot.issues.length && !$("#search").value);
   const showAttentionFilters = view === "attention" && Boolean(snapshot.projects.length);
   $("#attention-filters").hidden = $("#attention-results").hidden = !showAttentionFilters;
   $("#section-note").hidden = view === "attention";
@@ -1908,7 +1946,7 @@ function render() {
   $("#issue-create-notice").hidden = view !== "board" || !$("#issue-create-notice").textContent;
   $("#planning-tools").hidden = view !== "planning";
   $("#section-heading").hidden = $("#content").hidden = globalActivity;
-  $("#metrics").hidden = globalActivity || view === "attention";
+  $("#metrics").hidden = globalActivity || view === "attention" || (view === "board" && !snapshot.issues.length);
   $(".heading-note").hidden = globalActivity;
   $("#board-summary-toggle").hidden = view !== "board" || !snapshot.issues.length;
   if (view !== "board") $("#board-status-jump").hidden = true;
@@ -3727,6 +3765,22 @@ $("#board-summary-toggle").addEventListener("click", (event) => {
   const button = event.currentTarget;
   button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
 });
+$("#board-filter-toggle").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+});
+mobileBoard.addEventListener("change", () => {
+  if (mobileBoard.matches && $("#board-filter-fields").contains(document.activeElement)) {
+    $("#board-filter-toggle").setAttribute("aria-expanded", "true");
+  }
+});
+let lastBoardWidth = 0;
+new ResizeObserver(([entry]) => {
+  const width = entry.contentRect.width;
+  if (!width || width === lastBoardWidth) return;
+  lastBoardWidth = width;
+  if (view === "board") revealBoardMatch($(".board"));
+}).observe($("#content"));
 $("#board-status-jump").addEventListener("change", (event) => {
   const selector = event.currentTarget;
   const board = $(".board");

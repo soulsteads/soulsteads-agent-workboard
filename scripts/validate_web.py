@@ -93,6 +93,8 @@ def validate_assignee_filter_values(browser, origin, agent_key, cli):
 
             shows(keys)
             board_url = page.url
+            if width == 390:
+                page.locator("#board-filter-toggle").click()
             select = page.get_by_label("Filter by agent")
             for label, expected in (
                 ("QA Receiving Desk", [assigned]),
@@ -246,6 +248,8 @@ def validate_board_search_scope(browser, origin, agent_key, cli):
                 expect(page.locator(".issue-card")).to_have_count(1)
                 expect(page.get_by_role("button", name=f"{criteria}:", exact=False)).to_be_visible()
             search.fill("heliotrope")
+            if width == 390:
+                page.locator("#board-filter-toggle").click()
             kind = page.get_by_label("Filter by issue type")
             kind.select_option("bug")
             expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
@@ -1057,6 +1061,8 @@ def validate_agent_open_workload(browser, origin, agent_key, cli):
             page.get_by_role("button", name="Connect to workboard").click()
             expect(page.locator(".issue-card")).to_have_count(9)
             page.get_by_label("Search issues").fill("No matching text")
+            if width == 390:
+                page.locator("#board-filter-toggle").click()
             page.get_by_label("Filter by issue type").select_option("bug")
             page.get_by_label("Filter by sprint").select_option(sprint)
             page.locator("[data-view=agents]").click()
@@ -1688,7 +1694,16 @@ def validate(binary, screenshots, chromium):
                 page.evaluate("window.scrollTo(0, 0)")
                 first_card = page.locator(".board .issue-card").first
                 bounds = first_card.bounding_box()
-                assert bounds and bounds["y"] + 40 < 844, "The first issue is not readable on the initial mobile screen"
+                assert bounds and bounds["y"] + 80 < 600, "The first mobile issue needs to be readable without scrolling"
+                disclosure = page.get_by_role("button", name="Filters", exact=True)
+                expect(disclosure).to_have_attribute("aria-expanded", "false")
+                disclosure.click()
+                expect(page.get_by_label("Filter by agent")).to_be_visible()
+                page.get_by_label("Filter by agent").select_option("atlas")
+                page.locator("#board-filter-toggle").click()
+                expect(page.locator("#board-filter-toggle")).to_have_text("Filters (1)")
+                page.get_by_role("button", name="Clear filters").click()
+                expect(disclosure).to_have_attribute("aria-expanded", "false")
                 summary = page.get_by_role("button", name="Project summary", exact=True)
                 expect(summary).to_have_attribute("aria-expanded", "false")
                 expect(page.locator("#metrics")).to_be_hidden()
@@ -1705,6 +1720,17 @@ def validate(binary, screenshots, chromium):
                     return card.left >= board.left - 1 && card.right <= board.right + 1;
                 }"""), "The selected status should show the whole card width"
                 page.get_by_role("searchbox", name="Search issues").fill("atomic")
+                # A Playwright click would scroll to a hidden match for us.
+                # Inspect its actual bounds first, including after rotation.
+                for width in (390, 749, 320, 390):
+                    page.set_viewport_size({"width": width, "height": 690})
+                    page.wait_for_function("""() => {
+                      const card = document.querySelector('.issue-card')?.getBoundingClientRect();
+                      const board = document.querySelector('.board')?.getBoundingClientRect();
+                      return card && board && card.left >= board.left - 1 && card.right <= board.right + 1;
+                    }""")
+                    expect(page.get_by_role("searchbox", name="Search issues")).to_be_focused()
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.locator(".issue-card").click()
                 expect(page.locator("#detail-title")).to_have_text(story["title"])
                 assert page.locator("#issue-dialog").bounding_box()["width"] <= 390
@@ -1712,6 +1738,10 @@ def validate(binary, screenshots, chromium):
                 page.get_by_role("button", name="Sign out").click()
                 expect(page.locator("#auth-dialog")).to_be_visible()
                 assert "Atomic selection is implemented" not in page.content()
+                expect(page.locator("#search")).to_have_value("")
+                assert not page.locator("#project").get_attribute("title")
+                expect(page.locator("#board-status-jump option")).to_have_count(1)
+                expect(page.locator("#create-issue-project-context")).to_be_empty()
                 page.get_by_label("Workboard key", exact=True).fill(key["api_key"])
                 page.get_by_role("button", name="Connect to workboard").click()
                 expect(page.locator("#auth-dialog")).not_to_be_visible()
