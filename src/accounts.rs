@@ -23,6 +23,11 @@ const APP_ID: u32 = 0x5742_4841;
 const VERSION: u32 = 1;
 const PENDING_VERSION: u32 = 2;
 const OPERATOR_VERSION: u32 = 3;
+#[cfg(feature = "human-project-reader-preview")]
+const PROJECT_PREVIEW_VERSION: u32 = 4;
+
+#[cfg(feature = "human-project-reader-preview")]
+pub mod project_reader_preview;
 const ENROLLMENT_TTL: i64 = 30 * 60;
 const MAX_ACCOUNTS: u32 = 256;
 const MAX_SESSIONS: u32 = 8;
@@ -128,6 +133,7 @@ impl AuthorizedOperator<'_> {
 pub struct Accounts(
     PathBuf,
     #[cfg(test)] Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(feature = "human-project-reader-preview")] bool,
 );
 
 fn validate_dir(dir: &Path) -> Result<(), Error> {
@@ -250,6 +256,10 @@ type PendingEnrollment = (Vec<u8>, i64, i64);
 
 fn pending_enrollment(conn: &Connection) -> Result<Option<PendingEnrollment>, Error> {
     let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    #[cfg(feature = "human-project-reader-preview")]
+    if version == PROJECT_PREVIEW_VERSION {
+        return Ok(None);
+    }
     if version == VERSION || version == OPERATOR_VERSION {
         return Ok(None);
     }
@@ -277,6 +287,14 @@ fn create_store(
     dir: &Path,
     account: Option<(&str, &str)>,
     pending: Option<&PendingEnrollment>,
+) -> Result<(), Error> {
+    create_store_with(dir, account, pending, |_| Ok(()))
+}
+fn create_store_with(
+    dir: &Path,
+    account: Option<(&str, &str)>,
+    pending: Option<&PendingEnrollment>,
+    initialize: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     validate_dir(dir)?;
     if account.is_some() == pending.is_some() {
@@ -325,6 +343,7 @@ fn create_store(
             params![digest, issued, expires],
         )?;
     }
+    initialize(&tx)?;
     tx.commit()?;
     drop(conn);
     staged.as_file().sync_all()?;
@@ -421,6 +440,8 @@ impl Accounts {
             dir.to_path_buf(),
             #[cfg(test)]
             None,
+            #[cfg(feature = "human-project-reader-preview")]
+            false,
         );
         result.connection()?;
         Ok(result)
@@ -447,11 +468,20 @@ impl Accounts {
         private_file(&file.metadata()?)?;
         let mut header = [0_u8; 100];
         file.read_exact(&mut header)?;
+        let normal_version = header[60..64] == VERSION.to_be_bytes()
+            || header[60..64] == PENDING_VERSION.to_be_bytes()
+            || header[60..64] == OPERATOR_VERSION.to_be_bytes();
+        #[cfg(feature = "human-project-reader-preview")]
+        let accepted_version = if self.preview_only() {
+            header[60..64] == PROJECT_PREVIEW_VERSION.to_be_bytes()
+        } else {
+            normal_version
+        };
+        #[cfg(not(feature = "human-project-reader-preview"))]
+        let accepted_version = normal_version;
         if &header[..16] != b"SQLite format 3\0"
             || header[18..20] != [1, 1]
-            || (header[60..64] != VERSION.to_be_bytes()
-                && header[60..64] != PENDING_VERSION.to_be_bytes()
-                && header[60..64] != OPERATOR_VERSION.to_be_bytes())
+            || !accepted_version
             || header[68..72] != APP_ID.to_be_bytes()
         {
             return Err(Error::Storage);
@@ -609,6 +639,9 @@ impl Accounts {
         ) {
             enable_board_operator(&tx)?;
         }
+        #[cfg(feature = "human-project-reader-preview")]
+        let retire_project_grants =
+            self.preview_only() && matches!(&change, Change::Role(_) | Change::Enable(_));
         if let Change::Create(role, password) = change {
             let count: u32 = tx.query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))?;
             if count >= MAX_ACCOUNTS {
@@ -653,6 +686,10 @@ impl Accounts {
                 [username],
             )?;
             tx.execute("DELETE FROM sessions WHERE username=?1", [username])?;
+            #[cfg(feature = "human-project-reader-preview")]
+            if retire_project_grants {
+                project_reader_preview::retire_account(&tx, username)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -664,6 +701,8 @@ impl Accounts {
 fn enable_board_operator(tx: &rusqlite::Transaction<'_>) -> Result<(), Error> {
     match tx.pragma_query_value(None, "user_version", |row| row.get(0))? {
         OPERATOR_VERSION => return Ok(()),
+        #[cfg(feature = "human-project-reader-preview")]
+        PROJECT_PREVIEW_VERSION => return Ok(()),
         VERSION => (),
         _ => return Err(Error::Storage),
     }
