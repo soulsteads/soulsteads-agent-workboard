@@ -14,6 +14,13 @@ jobs:
           submodules: false
       - name: Verify reviewed Platform snapshot
         run: bash scripts/verify-platform.sh
+      - name: Verify pinned local build entrypoint
+        run: |
+          (cd vendor && printf '%s  %s\n' 63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866 soulsteads-build.sha256 | shasum -a 256 -c)
+          (cd vendor && shasum -a 256 -c soulsteads-build.sha256)
+          bash -n build.sh
+          ./build.sh --help
+          if ./build.sh --install-dir; then exit 1; fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
