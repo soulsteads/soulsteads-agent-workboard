@@ -1,5 +1,12 @@
 //! Embedded observer dashboard and authenticated agent HTTP access.
 mod human;
+#[path = "../web/platform-ui/local_registration.rs"]
+mod local_registration;
+
+struct FreshOwnerSetup {
+    registration: local_registration::Registration,
+    ticket: String,
+}
 mod settings;
 
 use crate::accounts::{Accounts, Identity};
@@ -342,7 +349,10 @@ async fn headers(request: axum::extract::Request, next: Next) -> Response {
         .get(header::CONTENT_TYPE)
         .is_some_and(|value| value.as_bytes().starts_with(b"text/html"))
     {
-        headers.insert("x-soulsteads-product", HeaderValue::from_static("workboard"));
+        headers.insert(
+            "x-soulsteads-product",
+            HeaderValue::from_static("workboard"),
+        );
     }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
@@ -814,6 +824,104 @@ pub async fn serve_with_settings(
             error
         }
     })?;
+    serve_bound(
+        store,
+        listener,
+        accounts,
+        proxy_origin,
+        dev_allow_http_loopback,
+        local_settings,
+        None,
+    )
+    .await
+}
+
+/// Serve a newly created local board and a fresh owner account store.
+pub async fn serve_fresh_local(
+    store: Store,
+    listener: tokio::net::TcpListener,
+    accounts_dir: &std::path::Path,
+    installation: Option<crate::settings::Installation>,
+    require_setup_code: bool,
+) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let address = listener.local_addr()?;
+    if address.ip() != std::net::Ipv4Addr::LOCALHOST || address.port() < 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Fresh Workboard setup requires a direct 127.0.0.1 listener.",
+        ));
+    }
+    let (accounts, registration) = if require_setup_code {
+        let code = Accounts::issue_enrollment(accounts_dir).map_err(std::io::Error::other)?;
+        eprintln!(
+            "Open http://{address}/human to create your owner. One-time enrollment code: {code}"
+        );
+        (
+            Accounts::open(accounts_dir).map_err(std::io::Error::other)?,
+            None,
+        )
+    } else {
+        let mut entropy = [0u8; 32];
+        getrandom::fill(&mut entropy)
+            .map_err(|_| std::io::Error::other("Could not generate the Workboard setup ticket."))?;
+        let ticket = format!("{:x}", Sha256::digest(entropy));
+        let accounts = Accounts::prepare_local_enrollment(accounts_dir, &ticket)
+            .map_err(std::io::Error::other)?;
+        let path = local_registration::publish(accounts_dir, address.port(), &ticket, "workboard")?;
+        let registration =
+            local_registration::Registration::load(accounts_dir, address.port(), "workboard")?
+                .ok_or_else(|| {
+                    std::io::Error::other("Workboard could not open the private setup launcher.")
+                })?;
+        eprintln!(
+            "Open the private Workboard setup launcher at {}",
+            path.display()
+        );
+        open_local_setup(&path);
+        (
+            accounts,
+            Some(FreshOwnerSetup {
+                registration,
+                ticket,
+            }),
+        )
+    };
+    serve_bound(
+        store,
+        listener,
+        Some(accounts),
+        None,
+        true,
+        (installation, false),
+        registration,
+    )
+    .await
+}
+
+fn open_local_setup(path: &std::path::Path) {
+    let tool = if cfg!(target_os = "macos") {
+        Some("/usr/bin/open")
+    } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+    {
+        Some("xdg-open")
+    } else {
+        None
+    };
+    if let Some(tool) = tool {
+        let _ = std::process::Command::new(tool).arg(path).spawn();
+    }
+}
+
+async fn serve_bound(
+    store: Store,
+    listener: tokio::net::TcpListener,
+    accounts: Option<Accounts>,
+    proxy_origin: Option<String>,
+    dev_allow_http_loopback: bool,
+    local_settings: (Option<crate::settings::Installation>, bool),
+    registration: Option<FreshOwnerSetup>,
+) -> std::io::Result<()> {
     let human = accounts
         .map(|accounts| {
             human::Human::new(
@@ -823,7 +931,8 @@ pub async fn serve_with_settings(
                 dev_allow_http_loopback,
             )
         })
-        .transpose()?;
+        .transpose()?
+        .map(|human| human.with_registration(registration));
     eprintln!(
         "Agent Workboard · http://{} · {}",
         listener.local_addr()?,

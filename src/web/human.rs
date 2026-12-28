@@ -1,9 +1,15 @@
-use super::{Database, Hub, admin_activity, asset, failure, query_as_operator};
+use super::{
+    Database, FreshOwnerSetup, Hub, admin_activity, asset, failure, local_registration,
+    query_as_operator,
+};
 use crate::accounts::{self, Accounts, Identity, Role};
 use crate::{Command, Error, store::OperatorSession};
 use axum::{
-    Extension, Json, Router,
-    extract::{DefaultBodyLimit, Request, State, rejection::JsonRejection},
+    Extension, Form, Json, Router,
+    extract::{
+        DefaultBodyLimit, OriginalUri, Request, State,
+        rejection::{FormRejection, JsonRejection},
+    },
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -35,6 +41,8 @@ struct Config {
     dummy: String,
     workers: Arc<Semaphore>,
     rate: Mutex<(u32, Instant)>,
+    registration: Option<FreshOwnerSetup>,
+    port: u16,
 }
 
 impl Human {
@@ -80,7 +88,16 @@ impl Human {
             dummy,
             workers: Arc::new(Semaphore::new(2)),
             rate: Mutex::new((LOGIN_BURST, Instant::now())),
+            registration: None,
+            port: address.port(),
         })))
+    }
+
+    pub(super) fn with_registration(mut self, registration: Option<FreshOwnerSetup>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("human configuration is initialized before serving")
+            .registration = registration;
+        self
     }
 
     fn same_site(&self, request: &Request, require_origin: bool) -> bool {
@@ -223,6 +240,7 @@ fn with_cookie(mut response: Response, token: &str, age: i64) -> Response {
 pub(super) fn routes() -> Router<Database> {
     let writes = Router::new()
         .route("/api/human/enroll", post(enroll))
+        .route("/api/human/enroll-local", post(enroll_local))
         .route("/api/human/login", post(login))
         .route("/api/human/logout", post(logout))
         .layer(DefaultBodyLimit::max(4096))
@@ -234,6 +252,10 @@ pub(super) fn routes() -> Router<Database> {
         .route_layer(middleware::from_fn(check_write_origin));
     Router::new()
         .merge(writes)
+        .route(
+            local_registration::PATH,
+            post(open_registration).layer(DefaultBodyLimit::max(256)),
+        )
         .merge(commands)
         .merge(super::settings::owner_routes())
         .route(
@@ -292,6 +314,63 @@ struct Enrollment {
     password: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Launch {
+    ticket: String,
+}
+
+async fn open_registration(
+    Extension(human): Extension<Option<Human>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    input: Result<Form<Launch>, FormRejection>,
+) -> Response {
+    let Some(human) = human else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(registration) = &human.0.registration else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if uri.query().is_some()
+        || uri.authority().is_some()
+        || !local_registration::permits_open(
+            registration.registration.pending(),
+            human.0.port,
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes())),
+        )
+    {
+        return forbidden();
+    }
+    let verify = human.clone();
+    let pending = tokio::task::spawn_blocking(move || {
+        let setup = verify
+            .0
+            .registration
+            .as_ref()
+            .ok_or(accounts::Error::Enrollment)?;
+        verify.0.accounts.local_enrollment_pending(&setup.ticket)
+    })
+    .await
+    .is_ok_and(|result| result.is_ok_and(|pending| pending));
+    if pending
+        && let Ok(Form(input)) = input
+        && let Ok(Some(proof)) = registration.registration.exchange(&input.ticket)
+    {
+        let page = include_str!("../../web/human.html").replacen(
+            "<head>",
+            &format!("<head><meta name=\"soulsteads-local-registration\" content=\"{proof}\">"),
+            1,
+        );
+        return asset("text/html; charset=utf-8", page).into_response();
+    }
+    (StatusCode::GONE, asset("text/html; charset=utf-8",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workboard setup</title><link rel=\"stylesheet\" href=\"/styles.css\"><main><h1>Workboard setup link is unavailable</h1><p>The link may have expired or already been used.</p><a href=\"/human\">Open Workboard sign-in</a></main></html>"
+    )).into_response()
+}
+
 async fn enrollment_state(
     Extension(human): Extension<Option<Human>>,
     request: Request,
@@ -307,11 +386,24 @@ async fn enrollment_state(
     };
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        human.0.accounts.enrollment_pending()
+        let pending = human.0.accounts.enrollment_pending()?;
+        let local = if let Some(setup) = human.0.registration.as_ref()
+            && setup.registration.pending()
+        {
+            let local = human.0.accounts.local_enrollment_pending(&setup.ticket)?;
+            if !local {
+                setup.registration.finish();
+            }
+            local
+        } else {
+            false
+        };
+        Ok::<_, accounts::Error>((pending, local))
     })
     .await
     {
-        Ok(Ok(pending)) => Json(json!({"pending": pending})).into_response(),
+        Ok(Ok((true, true))) => Json(json!({"pending": true, "local": true})).into_response(),
+        Ok(Ok((pending, _))) => Json(json!({"pending": pending})).into_response(),
         _ => unavailable(),
     }
 }
@@ -329,22 +421,96 @@ async fn enroll(
             return error(rejection.status(), "Expected a bounded enrollment request");
         }
     };
+    create_owner(human, input, false).await
+}
+
+async fn enroll_local(
+    Extension(human): Extension<Option<Human>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    input: Result<Json<Credentials>, JsonRejection>,
+) -> Response {
+    let Some(human) = human else {
+        return unavailable();
+    };
+    let Some(registration) = &human.0.registration else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if uri.authority().is_some()
+        || uri.query().is_some()
+        || headers.keys().any(|header| {
+            let name = header.as_str();
+            matches!(
+                name,
+                "forwarded"
+                    | "via"
+                    | "x-real-ip"
+                    | "x-original-url"
+                    | "x-rewrite-url"
+                    | "x-original-host"
+                    | "x-workspace-user"
+            ) || name.starts_with("x-forwarded-")
+        })
+    {
+        return forbidden();
+    }
+    let Ok(Some(grant)) = single(
+        &headers,
+        HeaderName::from_static("x-workboard-local-registration"),
+    ) else {
+        return forbidden();
+    };
+    let Some(ticket) = registration.registration.proof(grant) else {
+        return forbidden();
+    };
+    let Ok(Json(input)) = input else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Expected a bounded enrollment request",
+        );
+    };
+    create_owner(
+        human,
+        Enrollment {
+            code: ticket,
+            username: input.username,
+            password: input.password,
+        },
+        true,
+    )
+    .await
+}
+
+async fn create_owner(human: Human, input: Enrollment, local: bool) -> Response {
     let Ok(permit) = human.0.workers.clone().try_acquire_owned() else {
         return throttled();
     };
     if !human.admit_login() {
         return throttled();
     }
+    let enrollment_state = human.clone();
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        human
-            .0
-            .accounts
-            .enroll(&input.code, &input.username, &input.password)
+        if local {
+            human
+                .0
+                .accounts
+                .enroll_local(&input.code, &input.username, &input.password)
+        } else {
+            human
+                .0
+                .accounts
+                .enroll(&input.code, &input.username, &input.password)
+        }
     })
     .await
     {
-        Ok(Ok(())) => (StatusCode::CREATED, Json(json!({"created":true}))).into_response(),
+        Ok(Ok(())) => {
+            if let Some(registration) = &enrollment_state.0.registration {
+                registration.registration.finish();
+            }
+            (StatusCode::CREATED, Json(json!({"created":true}))).into_response()
+        }
         Ok(Err(
             accounts::Error::Enrollment | accounts::Error::Username | accounts::Error::Password,
         )) => error(

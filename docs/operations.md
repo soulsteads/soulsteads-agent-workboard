@@ -351,6 +351,23 @@ Use HTTPS when making the service accessible beyond localhost.
 
 ### Named local human accounts (opt-in)
 
+On a new local Workboard, start setup in the foreground to create the first
+account in a browser:
+
+```sh
+soulsteads-workboard setup --foreground
+```
+
+The private launcher opens a page for your username and password. On a host
+without a graphical session, open the `open-setup.html` file printed by setup
+on that computer within 15 minutes. To enter a setup code yourself, add
+`--require-setup-code` and keep the host terminal private.
+
+After creating the account, sign in at `/human` to manage Workboard settings
+and view the account roster. Save the Workboard key printed by setup for
+issue-board and agent access. Existing boards, managed launches, and scripted
+`setup` retain their current setup paths.
+
 Local accounts have exactly one role. They are separate from agents even when
 the names match. Human sessions do not open the agent event stream or administer
 agent keys or webhooks. Only the explicit `board-operator` role can edit board

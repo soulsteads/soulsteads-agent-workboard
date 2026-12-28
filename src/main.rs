@@ -43,8 +43,18 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Mode {
-    /// Prepare a fresh local board without starting a service.
-    Setup,
+    /// Prepare a fresh local board. Use --foreground for first-owner browser setup.
+    Setup {
+        /// Start an isolated foreground dashboard and open the private owner setup launcher.
+        #[arg(long)]
+        foreground: bool,
+        /// Bind the fresh local dashboard to this port.
+        #[arg(long, requires = "foreground")]
+        port: Option<u16>,
+        /// Create the first owner with a manually entered host code.
+        #[arg(long, requires = "foreground")]
+        require_setup_code: bool,
+    },
     /// Execute one command JSON; omit JSON or pass '-' to read stdin.
     Run {
         json: Option<String>,
@@ -480,7 +490,7 @@ fn install_service(
     println!("installed {}", target.display());
     Ok(())
 }
-fn setup(database: &Path, api_key: Option<&str>) -> Result<(), serde_json::Value> {
+fn setup(database: &Path, api_key: Option<&str>) -> Result<bool, serde_json::Value> {
     if api_key.is_some() {
         return Err(invalid(
             "Setup is a local operator command; unset WORKBOARD_API_KEY and omit --api-key",
@@ -502,7 +512,7 @@ fn setup(database: &Path, api_key: Option<&str>) -> Result<(), serde_json::Value
     match fs::symlink_metadata(database) {
         Ok(metadata) if metadata.file_type().is_file() => {
             existing();
-            return Ok(());
+            return Ok(false);
         }
         Ok(_) => {
             return Err(invalid(
@@ -545,7 +555,7 @@ fn setup(database: &Path, api_key: Option<&str>) -> Result<(), serde_json::Value
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(database).is_ok_and(|m| m.file_type().is_file()) {
                 existing();
-                return Ok(());
+                return Ok(false);
             }
             return Err(invalid(
                 "Setup refused to replace an existing non-regular path",
@@ -558,7 +568,91 @@ fn setup(database: &Path, api_key: Option<&str>) -> Result<(), serde_json::Value
         json!({"ok":true,"created":true,"database":database,"project":"LOCAL",
         "api_key":key["api_key"],"message":"Save the browser key privately; it is shown only once. Start the web command separately."})
     );
-    Ok(())
+    Ok(true)
+}
+
+fn setup_foreground(
+    database: &Path,
+    accounts_dir: Option<&Path>,
+    port: u16,
+    require_setup_code: bool,
+) -> Result<(), serde_json::Value> {
+    use std::io::IsTerminal;
+    use std::os::unix::fs::DirBuilderExt;
+    if rustix::process::geteuid().is_root() {
+        return Err(invalid(
+            "Foreground setup is for a private user-owned Workboard.",
+        ));
+    }
+    if [
+        "WORKBOARD_MANAGER_SOCKET",
+        "WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256",
+        "WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some())
+    {
+        return Err(invalid(
+            "Use the existing Workboard web service for a managed installation.",
+        ));
+    }
+    let require_setup_code = require_setup_code
+        || ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some());
+    if require_setup_code && !io::stderr().is_terminal() {
+        return Err(invalid(
+            "Manual owner setup requires a private interactive terminal for the enrollment code.",
+        ));
+    }
+    let database = std::path::absolute(database).map_err(io_error)?;
+    let parent = database
+        .parent()
+        .ok_or_else(|| invalid("Missing Workboard database directory."))?;
+    let default_accounts = parent.join("humans");
+    let accounts_dir = accounts_dir.unwrap_or(&default_accounts);
+    for path in [&*database, accounts_dir] {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(invalid(
+                    "Foreground setup needs a new database and new human account directory. Use the existing Workboard service to sign in.",
+                ));
+            }
+            Err(error) => return Err(io_error(error)),
+        }
+    }
+    if !accounts_dir.is_absolute() || (port != 0 && port < 1024) {
+        return Err(invalid(
+            "Choose an absolute account directory and a local port of at least 1024.",
+        ));
+    }
+    let runtime = tokio::runtime::Runtime::new().map_err(io_error)?;
+    runtime.block_on(async {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(io_error)?;
+        if !setup(&database, None)? {
+            return Err(invalid(
+                "Another setup already created this Workboard. Open the existing installation.",
+            ));
+        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(accounts_dir)
+            .map_err(io_error)?;
+        let store = Store::open(&database).map_err(|error| error.json())?;
+        web::serve_fresh_local(
+            store,
+            listener,
+            accounts_dir,
+            agent_workboard::settings::Installation::new(&database).ok(),
+            require_setup_code,
+        )
+        .await
+        .map_err(io_error)
+    })
 }
 
 fn main() -> ExitCode {
@@ -644,8 +738,8 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             .map_err(io_error);
     }
     if private_default {
-        if matches!(args.mode, Mode::Setup) && args.api_key.is_some() {
-            return setup(&database, args.api_key.as_deref());
+        if matches!(args.mode, Mode::Setup { .. }) && args.api_key.is_some() {
+            return setup(&database, args.api_key.as_deref()).map(|_| ());
         }
         prepare_user_database(&database, true).map_err(|error| {
             if matches!(args.mode, Mode::Mcp) {
@@ -658,8 +752,21 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         // The default data location is always private, including new files.
         unsafe { libc::umask(0o077) };
     }
-    if matches!(args.mode, Mode::Setup) {
-        return setup(&database, args.api_key.as_deref());
+    if let Mode::Setup {
+        foreground,
+        port,
+        require_setup_code,
+    } = args.mode
+    {
+        if !foreground || args.api_key.is_some() {
+            return setup(&database, args.api_key.as_deref()).map(|_| ());
+        }
+        return setup_foreground(
+            &database,
+            args.human_auth_dir.as_deref(),
+            port.unwrap_or(DEFAULT_WEB_LISTEN.port()),
+            require_setup_code,
+        );
     }
     let mut store = match Store::open(&database) {
         Ok(store) => store,
@@ -774,7 +881,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                 .map_err(|e| json!({"code":"io","message":e.to_string()}))?;
         }
         Mode::Schema
-        | Mode::Setup
+        | Mode::Setup { .. }
         | Mode::Service { .. }
         | Mode::Accounts(_)
         | Mode::Settings(_) => unreachable!(),

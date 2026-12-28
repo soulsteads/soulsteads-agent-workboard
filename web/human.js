@@ -7,6 +7,12 @@ let active = null;
 let busy = false;
 let settingsStorage = null;
 let settingsSnapshot = null;
+const registrationMeta = document.querySelector('meta[name="soulsteads-local-registration"]');
+let registrationGrant = registrationMeta?.content || "";
+if (registrationMeta) {
+  registrationMeta.remove();
+  history.replaceState(null, "", "/human");
+}
 const displayForm = $("owner-display-form");
 
 function clearOwnerSettings() {
@@ -140,12 +146,22 @@ async function initialPrompt(message = "") {
     const result = response.ok ? await response.json() : null;
     if (result?.pending === true) {
       form.hidden = true;
+      if (result.local && !registrationGrant) {
+        enrollment.hidden = true;
+        notice("Open the private Workboard setup launcher to create your username and password.", "success");
+        return;
+      }
       enrollment.hidden = false;
+      $("owner-code").required = !registrationGrant;
+      for (const id of ["owner-code", "owner-code-label", "owner-code-help"]) {
+        $(id).hidden = Boolean(registrationGrant);
+      }
       notice(message);
-      $("owner-code").focus();
+      $(registrationGrant ? "owner-username" : "owner-code").focus();
       return;
     }
   } catch { /* Existing sign-in remains available. */ }
+  registrationGrant = "";
   loginPrompt(message);
 }
 
@@ -156,20 +172,29 @@ enrollment.addEventListener("submit", async (event) => {
   const username = $("owner-username").value;
   const code = $("owner-code");
   const password = $("owner-password");
-  const data = JSON.stringify({code:code.value, username, password:password.value});
+  const credentials = {username, password:password.value};
+  const headers = {"Content-Type":"application/json"};
+  if (registrationGrant) headers["X-Workboard-Local-Registration"] = registrationGrant;
+  else credentials.code = code.value;
   busy = button.disabled = true;
   code.value = password.value = "";
   try {
-    const response = await request("enroll", {method:"POST",headers:{"Content-Type":"application/json"},body:data});
+    const response = await request(registrationGrant ? "enroll-local" : "enroll", {
+      method:"POST", headers, body:JSON.stringify(credentials),
+    });
     if (response.status === 201) {
+      registrationGrant = "";
       loginPrompt("Owner account created. Sign in with your new credentials.", "success");
       $("human-username").value = username;
       $("human-password").focus();
       return;
     }
+    if (registrationGrant && response.status === 403) registrationGrant = "";
   } catch { /* Read the setup state before advising another attempt. */ }
   finally { busy = button.disabled = false; }
-  await initialPrompt("Could not confirm owner enrollment. If the account was created, sign in; otherwise check your code or renew it locally.");
+  await initialPrompt(registrationGrant
+    ? "Choose a valid username and a password of at least 12 characters, then try again."
+    : "Could not confirm owner enrollment. If the account was created, sign in. You can also issue a new setup code locally.");
 });
 
 async function load(state, append = false) {

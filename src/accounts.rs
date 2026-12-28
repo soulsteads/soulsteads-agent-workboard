@@ -252,6 +252,16 @@ fn enrollment_mac(code: &str) -> Result<Hmac<Sha256>, Error> {
     Ok(mac)
 }
 
+fn local_enrollment_mac(ticket: &str) -> Result<Hmac<Sha256>, Error> {
+    if ticket.len() != 64 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(Error::Enrollment);
+    }
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(ticket.as_bytes()).map_err(|_| Error::Enrollment)?;
+    mac.update(b"workboard-fresh-local-owner-v1");
+    Ok(mac)
+}
+
 type PendingEnrollment = (Vec<u8>, i64, i64);
 
 fn pending_enrollment(conn: &Connection) -> Result<Option<PendingEnrollment>, Error> {
@@ -404,15 +414,54 @@ impl Accounts {
         Ok(code)
     }
 
+    pub(crate) fn prepare_local_enrollment(dir: &Path, ticket: &str) -> Result<Self, Error> {
+        validate_dir(dir)?;
+        let issued = now()?;
+        let expires = issued.checked_add(ENROLLMENT_TTL).ok_or(Error::Storage)?;
+        let digest = local_enrollment_mac(ticket)?
+            .finalize()
+            .into_bytes()
+            .to_vec();
+        create_store(dir, None, Some(&(digest, issued, expires)))?;
+        Self::open(dir)
+    }
+
     pub(crate) fn enrollment_pending(&self) -> Result<bool, Error> {
         Ok(pending_enrollment(&self.connection()?)?.is_some())
     }
 
+    pub(crate) fn local_enrollment_pending(&self, ticket: &str) -> Result<bool, Error> {
+        let mac = local_enrollment_mac(ticket)?;
+        let Some((digest, issued, expires)) = pending_enrollment(&self.connection()?)? else {
+            return Ok(false);
+        };
+        let current = now()?;
+        Ok((issued..expires).contains(&current) && mac.verify_slice(&digest).is_ok())
+    }
+
     pub(crate) fn enroll(&self, code: &str, username: &str, password: &str) -> Result<(), Error> {
+        self.enroll_with_proof(enrollment_mac(code), username, password)
+    }
+
+    pub(crate) fn enroll_local(
+        &self,
+        ticket: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), Error> {
+        self.enroll_with_proof(local_enrollment_mac(ticket), username, password)
+    }
+
+    fn enroll_with_proof(
+        &self,
+        mac: Result<Hmac<Sha256>, Error>,
+        username: &str,
+        password: &str,
+    ) -> Result<(), Error> {
         if !username_ok(username) {
             return Err(Error::Username);
         }
-        let mac = enrollment_mac(code)?;
+        let mac = mac?;
         let hash = verifier(password)?;
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
