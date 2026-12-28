@@ -322,8 +322,24 @@ def validate_draft_dismissal(browser, origin, agent_key, issue_key, related_key)
         expect(create).not_to_be_visible()
         page.get_by_role("button", name="New issue").click()
         expect(title).to_have_value("")
+        title.fill("Private issue draft")
+        create.get_by_text("More details", exact=True).click()
+        create.get_by_label("New label", exact=True).fill("private-draft-label")
+        create.get_by_role("button", name="Add label", exact=True).click()
+        create.get_by_role("button", name="Add criterion", exact=True).click()
+        create.get_by_label("Criterion 1", exact=True).fill("Private proof")
+        page.once("dialog", lambda prompt: prompt.accept())
         page.keyboard.press("Escape")
         expect(create).not_to_be_visible()
+        page.get_by_role("button", name="Sign out").click()
+        expect(page.locator("#auth-dialog")).to_be_visible()
+        # Resetting the form alone leaves label nodes and project metadata.
+        expect(page.locator("#create-issue-form input[name=title]")).to_have_value("")
+        for selector in ("#create-issue-criteria", "#create-issue-labels", "#create-issue-project-context"):
+            expect(page.locator(selector)).to_be_empty()
+        assert "private-draft-label" not in page.content()
+        expect(page.locator("#create-issue-form select[name=assignee] option")).to_have_count(1)
+        expect(page.locator("#create-issue-form select[name=sprint] option")).to_have_count(1)
 
 
 def validate_literal_labels(browser, origin, agent_key, cli):
