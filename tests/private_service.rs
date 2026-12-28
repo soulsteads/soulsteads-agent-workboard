@@ -5,13 +5,27 @@ mod test_support;
 
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
+// A build under umask 0002 can be group-writable. Model the permissions
+// of a private installation without changing the shared Cargo artifact.
+fn fixture() -> tempfile::TempDir {
+    let dir = test_support::private_dir();
+    let binary = dir.path().join("soulsteads-workboard");
+    fs::copy(env!("CARGO_BIN_EXE_soulsteads-workboard"), &binary).unwrap();
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.path().join("home"))
+        .unwrap();
+    dir
+}
+
 fn run(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"))
+    Command::new(home.with_file_name("soulsteads-workboard"))
         .env_clear()
         .env("HOME", home)
         .env("DISPLAY", ":99")
@@ -54,8 +68,8 @@ fn private_install_reuses_exact_bytes_after_removal_and_rejects_altered_units() 
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let dir = test_support::private_dir();
-    let home = dir.path();
+    let dir = fixture();
+    let home = &dir.path().join("home");
     let (unit, copy) = preview(home);
     assert_eq!(fs::read_dir(home).unwrap().count(), 0);
     let installed = run(home, INSTALL);
@@ -70,7 +84,7 @@ fn private_install_reuses_exact_bytes_after_removal_and_rejects_altered_units() 
     assert_eq!(copy.metadata().unwrap().ino(), meta.ino());
     assert_eq!(fs::read_to_string(home.join(UNIT)).unwrap(), unit);
     let bin = home.join(".soulsteads/bin");
-    fs::create_dir(&bin).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&bin).unwrap();
     let desktop = bin.join("soulsteads-workboard-desktop");
     fs::write(&desktop, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
     fs::set_permissions(&desktop, fs::Permissions::from_mode(0o700)).unwrap();
@@ -90,14 +104,32 @@ fn private_install_reuses_exact_bytes_after_removal_and_rejects_altered_units() 
 }
 
 #[test]
+fn private_install_refuses_a_group_writable_source() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = fixture();
+    let home = &dir.path().join("home");
+    let binary = dir.path().join("soulsteads-workboard");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(!run(home, INSTALL).status.success());
+    assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+    assert_eq!(binary.metadata().unwrap().mode() & 0o777, 0o775);
+}
+
+#[test]
 fn private_install_never_adopts_a_link_or_overwrites_an_existing_unit() {
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let dir = test_support::private_dir();
-    let home = dir.path();
+    let dir = fixture();
+    let home = &dir.path().join("home");
     let unit = home.join(UNIT);
-    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(unit.parent().unwrap())
+        .unwrap();
     fs::write(&unit, b"unrelated").unwrap();
     assert!(!run(home, INSTALL).status.success());
     assert_eq!(fs::read(&unit).unwrap(), b"unrelated");
@@ -132,8 +164,8 @@ fn explicit_database_keeps_non_writable_shared_ancestors_and_private_children() 
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let dir = test_support::private_dir();
-    let home = dir.path();
+    let dir = fixture();
+    let home = &dir.path().join("home");
     let suite = home.join(".soulsteads");
     fs::create_dir(&suite).unwrap();
     let database = home.join("explicit.sqlite3");
@@ -155,8 +187,8 @@ fn direct_previews_preserve_linuxbrew_reattachment_and_literal_database_argument
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let dir = test_support::private_dir();
-    let home = dir.path();
+    let dir = fixture();
+    let home = &dir.path().join("home");
     let database = home.join(ROOT).join("board.sqlite3");
     let args = [
         "--db",
@@ -175,8 +207,8 @@ fn direct_previews_preserve_linuxbrew_reattachment_and_literal_database_argument
     assert_eq!(preview(), unit);
     assert!(!home.join(ROOT).exists());
     let old = "/home/linuxbrew/.linuxbrew/Cellar/soulsteads-agent-workboard/0.5.0/bin/soulsteads-workboard";
-    let direct = env!("CARGO_BIN_EXE_soulsteads-workboard");
-    let original = unit.replacen(direct, old, 1);
+    let direct = dir.path().join("soulsteads-workboard");
+    let original = unit.replacen(direct.to_str().unwrap(), old, 1);
     assert_ne!(original, unit);
     fs::write(home.join(UNIT), &original).unwrap();
     // The owner-run reattachment helper compares the ordinary preview against

@@ -214,7 +214,10 @@ case "$*" in
 esac
 STUB
 chmod 700 "$tmp/bin/brew-workboard"
-export WORKBOARD_REAL_BINARY="$binary" WORKBOARD_BIN="$tmp/bin/brew-workboard"
+# Linuxbrew installs an executable without group write access, even when
+# the Cargo build was created under a permissive umask.
+install -m 700 -- "$binary" "$tmp/bin/installed-workboard"
+export WORKBOARD_REAL_BINARY="$tmp/bin/installed-workboard" WORKBOARD_BIN="$tmp/bin/brew-workboard"
 export XDG_CONFIG_HOME="$tmp/brew-config"
 unit=$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service
 for attempt in 1 2; do
