@@ -15,8 +15,19 @@ use std::{
 fn fixture() -> tempfile::TempDir {
     let dir = test_support::private_dir();
     let binary = dir.path().join("soulsteads-workboard");
-    fs::copy(env!("CARGO_BIN_EXE_soulsteads-workboard"), &binary).unwrap();
-    fs::set_permissions(binary, fs::Permissions::from_mode(0o700)).unwrap();
+    // A parallel fork can inherit a writer held by this test process and
+    // cause ETXTBSY on exec. Only the completed install child opens it.
+    let status = Command::new("install")
+        .args([
+            "-m",
+            "700",
+            "--",
+            env!("CARGO_BIN_EXE_soulsteads-workboard"),
+        ])
+        .arg(binary)
+        .status()
+        .unwrap();
+    assert!(status.success());
     fs::DirBuilder::new()
         .mode(0o700)
         .create(dir.path().join("home"))
