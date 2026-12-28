@@ -693,7 +693,7 @@ key stay in place. Installing a background service is separate.
 ## systemd service installation
 
 `service install` writes one new unit for the real foreground `web` server. It
-uses the executable that invoked the installer, passes the exact absolute `--db`
+normally uses the executable that invoked the installer, passes the exact absolute `--db`
 path as an argument, and binds the dashboard to `127.0.0.1:7878` by default. It never opens
 or creates the database, calls `systemctl`, enables, or starts a unit. The
 installer quotes systemd arguments itself; it does not use a shell. It refuses to
@@ -711,6 +711,38 @@ absolute so a restart cannot select a board from an arbitrary working
 directory; their parent must already be created and secured. SQLite creates
 the database and WAL sidecars when `web` runs. The administrator selects the
 database and credential sources using the service arguments and environment.
+
+### Linuxbrew upgrades
+
+A unit that points into a versioned Cellar directory will fail to start after
+Homebrew removes that directory. Check `soulsteads-workboard service install --help`
+for `--private-executable`. On a build with that option, `bash install.sh --install-service`
+selects it for a new service using the standard Linuxbrew package. For manual
+installation, preview the unit before writing it.
+
+```sh
+soulsteads-workboard service install --user --private-executable --dry-run
+soulsteads-workboard service install --user --private-executable
+soulsteads-workboard service enable
+soulsteads-workboard service start
+```
+
+The executable and a copy of the generated unit stay under
+`~/.soulsteads/services/soulsteads-workboard/<executable-sha256>/`. Keep this
+directory private. Workboard checks the selected binary and the exact archived
+unit before managing the service. After an interruption, check `service status`
+and retry the same installation if the unit is absent.
+
+A package upgrade leaves this service on its selected build. To change builds,
+review the new preview with your original database, actor, listener and sign-in
+options. Back up the database, stop and remove the existing definition with
+`soulsteads-workboard service uninstall --yes`, then repeat the installation
+with those options. Re-enable start at login only if you want it. Removal leaves
+your board, keys, previous executable and unit archive in place.
+
+Existing units stay unchanged. For an older unit whose Cellar path is gone,
+follow the [Linuxbrew recovery guide](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md)
+before switching to a private copy.
 
 ### Optional listener settings
 

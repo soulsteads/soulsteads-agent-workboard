@@ -48,6 +48,12 @@
       "sha256": "a7c49fe3392dd06157b2664f1367af764b526afb9d494a5905d7ddc317aa99b6",
       "source": "crates/platform-web-security/src/loopback_cookie.rs"
     },
+    "rust-private-service": {
+      "bytes": 10339,
+      "file": "private_service.rs",
+      "sha256": "75cc51cb5f9f24c673a09538646215fbd7a50f54ab314a1682cbfc47ad4e3951",
+      "source": "crates/platform-service/src/private_service.rs"
+    },
     "rust-product-app": {
       "bytes": 13548,
       "file": "product_app.rs",
@@ -73,9 +79,9 @@
       "source": "crates/platform-service/src/service_launchd.rs"
     },
     "rust-service-systemd": {
-      "bytes": 21070,
+      "bytes": 21353,
       "file": "service_systemd.rs",
-      "sha256": "67e7f7d028740a5023040f2e36669481aa34f469b5fc620110816215ced02ca5",
+      "sha256": "0fe02320708ed866d44cfdda031cbfbec16cd9bde1625719c8257e45983a77c8",
       "source": "crates/platform-service/src/service_systemd.rs"
     },
     "rust-strict-json": {
@@ -97,9 +103,9 @@
       "source": "crates/platform-core/src/user_layout.rs"
     },
     "rust-user-service": {
-      "bytes": 14751,
+      "bytes": 17030,
       "file": "user_service.rs",
-      "sha256": "a7021d341a6c14ac5e520c2d6c39f1c50abdbec3769ebbe37d7bc3a68cbd325a",
+      "sha256": "35db088f2e9a943b21a28275ea33674f3bee3f557f4f4e8505c376095fd60609",
       "source": "crates/platform-service/src/user_service.rs"
     },
     "ui-config-storage": {
@@ -123,5 +129,5 @@
   },
   "repository": "https://github.com/soulsteads/soulsteads-platform",
   "schema_version": 1,
-  "source_commit": "8a04f3085ed33b589180eb2d1be0e52c64a152fe"
+  "source_commit": "d5090c7cf9cbea907939553af2f1ae9a353a8327"
 }

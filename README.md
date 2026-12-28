@@ -78,6 +78,8 @@ This installs the same published build as [Homebrew](https://github.com/soulstea
 
 On first setup, save the one-time key privately. Open the printed local address, sign in with **Workboard key**, and add your first issue. [Stop or restart the service](docs/operations.md#systemd-service-installation) without losing your board. No model, separate database server, or other Soulsteads service is needed.
 
+Using Linuxbrew? See [keeping the service available across upgrades](docs/operations.md#linuxbrew-upgrades) before removing older versions.
+
 **Run in the foreground instead:** On Linux x86-64, the shortcut below uses an installed CLI or downloads a compatible release. You can also [start your installed CLI directly](docs/operations.md#start-an-installed-release) on supported platforms.
 
 ```bash

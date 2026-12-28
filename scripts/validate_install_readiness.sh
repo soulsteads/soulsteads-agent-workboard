@@ -190,4 +190,44 @@ WORKBOARD_TEST_MAINPID=$server bash "$installer" --install-service --web-setting
 grep -Fq "Workboard is ready: http://127.0.0.1:$port" "$tmp/default-install.log"
 grep -Fq -- "\"--web-settings\" \"$settings\"" "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
 grep -Fq -- '"--private-default-db"' "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
+# Exercise automatic selection with the real binary and a simulated keg
+# path. Keep the real readlink for listener ownership checks under /proc.
+cat >"$tmp/bin/readlink" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == -f && $2 == -- && $3 == "$WORKBOARD_BIN" ]]; then
+    echo /home/linuxbrew/.linuxbrew/Cellar/soulsteads-agent-workboard/1.0.0/bin/soulsteads-workboard
+else
+    exec /usr/bin/readlink "$@"
+fi
+STUB
+chmod 700 "$tmp/bin/readlink"
+# The real controller calls /usr/bin/systemctl directly. Only substitute the
+# lifecycle boundary in this script's fake user session.
+cat >"$tmp/bin/brew-workboard" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    'service start'|'service stop'|'service enable')
+        if [[ -e $XDG_CONFIG_HOME/blocked ]]; then exit 1; fi
+        printf '%s\n' "$2" >>"$XDG_CONFIG_HOME/controller.log"
+        exec systemctl --user "$2" soulsteads-workboard.service ;;
+    *) exec "$WORKBOARD_REAL_BINARY" "$@" ;;
+esac
+STUB
+chmod 700 "$tmp/bin/brew-workboard"
+export WORKBOARD_REAL_BINARY="$binary" WORKBOARD_BIN="$tmp/bin/brew-workboard"
+export XDG_CONFIG_HOME="$tmp/brew-config"
+unit=$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service
+for attempt in 1 2; do
+    WORKBOARD_TEST_MAINPID=$server bash "$installer" --install-service --web-settings "$settings" >"$tmp/brew-install.log" 2>&1 ||
+        { cat "$tmp/brew-install.log" >&2; exit 1; }
+    grep -Fq "ExecStart=\"$HOME/.soulsteads/services/soulsteads-workboard/" "$unit"
+    if [[ $attempt == 1 ]]; then cp "$unit" "$tmp/original"; else cmp "$tmp/original" "$unit"; fi
+done
+cmp <(printf '%s\n' start enable start enable) "$XDG_CONFIG_HOME/controller.log"
+touch "$XDG_CONFIG_HOME/blocked"
+if WORKBOARD_TEST_MAINPID=$server bash "$installer" --install-service --web-settings "$settings" >"$tmp/blocked.log" 2>&1; then
+    echo 'Private bootstrap bypassed the service controller' >&2
+    exit 1
+fi
+cmp "$tmp/original" "$unit"
 echo 'Readiness and enablement verified for healthy explicit/default, failed-new, and existing services'

@@ -1,8 +1,8 @@
 //! Discover one local Workboard listener without starting a service or opening
 //! a board database. The desktop verifies the product again before navigation.
 use super::{
-    Args, DEFAULT_WEB_LISTEN, HumanService, Mode, UNIT_NAME, default_user_database, invalid,
-    io_error, product_app, read_web_settings, service_arguments, user_service, web,
+    Args, DEFAULT_WEB_LISTEN, HumanService, Mode, default_user_database, invalid, io_error,
+    product_app, read_web_settings, service_arguments, web,
 };
 use clap::Parser;
 use serde_json::Value;
@@ -58,8 +58,11 @@ fn service_port() -> Result<Option<u16>, Value> {
         )
     };
     let executable = std::env::current_exe().map_err(io_error)?;
-    let Some(arguments) =
-        user_service::installed_arguments(UNIT_NAME, &executable).map_err(|_| unavailable())?
+    let Some(arguments) = super::private_service::installed_arguments(
+        super::COMMAND,
+        &super::user_service_definition()?,
+    )
+    .map_err(|_| unavailable())?
     else {
         return Ok(None);
     };

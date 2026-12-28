@@ -1,6 +1,11 @@
 mod account_cli;
 #[cfg(target_os = "linux")]
 mod desktop;
+#[cfg(target_os = "linux")]
+#[rustfmt::skip]
+#[path = "../web/platform-ui/private_service.rs"]
+#[allow(dead_code)]
+mod private_service;
 #[rustfmt::skip]
 #[path = "../web/platform-ui/product_app.rs"]
 mod product_app;
@@ -160,10 +165,14 @@ impl ServiceCommand {
             }
             Self::Install(_) => unreachable!("service installation is handled separately"),
         };
+        let target = user_service_definition()?;
+        #[cfg(target_os = "linux")]
+        let output = private_service::control(COMMAND, &target, action, json).map_err(io_error)?;
+        #[cfg(not(target_os = "linux"))]
         let output = user_service::control(
             UNIT_NAME,
             Some(LAUNCHD_LABEL),
-            &user_service_definition()?,
+            &target,
             &std::env::current_exe().map_err(io_error)?,
             action,
             json,
@@ -179,6 +188,10 @@ struct ServiceInstall {
     /// Install into the invoking user's systemd unit directory (the default).
     #[arg(long)]
     user: bool,
+    /// Pin a private copy of this executable across Linuxbrew upgrades.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "user", conflicts_with = "system")]
+    private_executable: bool,
     /// Install into /etc/systemd/system; requires --run-as and root privileges.
     #[arg(long)]
     system: bool,
@@ -202,6 +215,8 @@ struct ServiceInstall {
     dry_run: bool,
 }
 
+#[cfg(target_os = "linux")]
+const COMMAND: &str = "soulsteads-workboard";
 const UNIT_NAME: &str = "soulsteads-workboard.service";
 const LAUNCHD_LABEL: &str = "org.soulsteads.workboard";
 const SYSTEM_DATABASE: &str = "/var/lib/soulsteads/workboard/workboard.sqlite3";
@@ -551,6 +566,8 @@ fn install_service(
 ) -> Result<(), serde_json::Value> {
     let ServiceInstall {
         user,
+        #[cfg(target_os = "linux")]
+        private_executable,
         system,
         run_as,
         web_settings,
@@ -618,6 +635,14 @@ fn install_service(
         // directories only when it actually starts.
         prepare_user_database(database, false)?;
     }
+    #[cfg(target_os = "linux")]
+    let executable = if private_executable {
+        private_service::destination(COMMAND).map_err(io_error)?
+    } else if !system && dry_run {
+        private_service::resolve(COMMAND, &target).map_err(io_error)?
+    } else {
+        executable
+    };
     let arguments = service_arguments(
         &executable,
         database,
@@ -638,6 +663,12 @@ fn install_service(
     };
     if dry_run {
         print!("{unit}");
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if private_executable {
+        private_service::install(COMMAND, &target, &unit).map_err(io_error)?;
+        println!("installed {}", target.display());
         return Ok(());
     }
     if !system {

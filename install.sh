@@ -15,6 +15,7 @@ foreground at http://127.0.0.1:7878. Stop it with Ctrl-C.
 Use --port to choose a different loopback port (1024-65535), or use
 --web-settings with a Workboard listener settings file.
 With --install-service, install and start a loopback-only systemd user service.
+New Linuxbrew service installs use a private executable when supported.
 This needs an existing Linux user session with systemd; no sudo or linger.
 
 Uses a Workboard binary with setup when available. Otherwise, supported Linux
@@ -269,6 +270,7 @@ resolve_listener() {
 }
 check_service_unit() {
     local expected
+    private_service=false
     unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/soulsteads-workboard.service
     [[ $unit == /* ]] || { printf '%s\n' 'Use an absolute XDG_CONFIG_HOME.' >&2; return 1; }
     if [[ -e $unit || -L $unit ]]; then
@@ -277,9 +279,24 @@ check_service_unit() {
             printf '%s\n' 'Existing Workboard service differs from the requested configuration; refusing to replace it.' >&2
             return 1
         fi
+        # A package upgrade can change the CLI digest while leaving the
+        # verified service on its original copy. Inspect only the executable
+        # token so an unrelated database argument cannot select this mode.
+        local private_start='ExecStart="([^"\\]|\\.)*/\.soulsteads/services/soulsteads-workboard/'
+        if [[ $expected =~ $private_start ]]; then
+            private_service=true
+        fi
         create_unit=false
     else
         create_unit=true
+        # Existing definitions retain their reviewed executable. Only opt a
+        # new service into a private copy when the CLI supports it.
+        local keg='^/home/linuxbrew/\.linuxbrew/Cellar/soulsteads-agent-workboard/[0-9][a-zA-Z0-9._+-]*/bin/soulsteads-workboard$'
+        if [[ $(readlink -f -- "$binary") =~ $keg &&
+              $("$binary" service install --help) == *--private-executable* ]]; then
+            private_service=true
+            service_args+=(--private-executable)
+        fi
     fi
 }
 if [[ ! -f $database ]]; then
@@ -370,18 +387,27 @@ if [[ $mode == --install-service ]]; then
     if $create_unit; then
         "$binary" "${db_args[@]}" --actor local-owner service install --user "${service_args[@]}" >/dev/null
     fi
+    # Private deployments must also pass the controller's locked unit,
+    # executable and drop-in checks for every change.
+    service_action() {
+        if $private_service; then
+            "$binary" service "$1"
+        else
+            systemctl --user "$1" soulsteads-workboard.service
+        fi
+    }
     systemctl --user daemon-reload
     service_start_failed() {
         # Cancel restart attempts only for a unit this invocation created.
         # Keep the database and unit so setup can be retried without a new key.
         if $create_unit; then
-            systemctl --user stop soulsteads-workboard.service ||
+            service_action stop ||
                 printf '%s\n' 'Could not stop the new Workboard service.' >&2
         fi
         printf 'Could not confirm the Workboard service is listening on 127.0.0.1:%s. Check that the port is free and run systemctl --user status soulsteads-workboard.service\n' "$port" >&2
         exit 1
     }
-    if ! systemctl --user start soulsteads-workboard.service; then
+    if ! service_action start; then
         service_start_failed
     fi
     for (( attempt=0; attempt<30; attempt++ )); do
@@ -389,7 +415,7 @@ if [[ $mode == --install-service ]]; then
            service_owns_listener &&
            curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/" >/dev/null 2>&1 &&
            service_owns_listener; then
-            systemctl --user enable soulsteads-workboard.service
+            service_action enable
             printf 'Workboard is ready: http://127.0.0.1:%s\n' "$port"
             printf '%s\n' 'Sign in with the browser key shown on fresh setup (or your existing key).'
             exit 0
