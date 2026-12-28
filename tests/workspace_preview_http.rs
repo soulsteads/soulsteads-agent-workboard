@@ -276,6 +276,7 @@ async fn membership(
 
 fn item_json(item: WorkItem) -> Value {
     let state = match item.state {
+        WorkState::Backlog => "backlog",
         WorkState::Ready => "ready",
         WorkState::Claimed => "claimed",
         WorkState::InReview => "in_review",
