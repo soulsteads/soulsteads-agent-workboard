@@ -2,8 +2,8 @@
 # Trusted fresh Git checkout only; packaged sources use the ordinary web tests.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-PLATFORM_COMMIT=a946fa985e9eb2a2c29b785ff5934086a713ddfe
-MANIFEST_SHA256=aa72c045fb464181f32693e4e769986634bf8ad182d95e6b27e536dd52e80f12
+PLATFORM_COMMIT=d7ead067a01c989709186cd30e2e95821c90d36f
+MANIFEST_SHA256=2072b12d6c3500e2923b4f17df4add5ce066a4a20d4d4606e823c05b9a83cd7c
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
 [[ "$PLATFORM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
@@ -34,4 +34,9 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --component rust-local-registration \
   --component rust-product-app \
   --component rust-loopback-cookie \
+  --component rust-user-service \
+  --component rust-service-control \
+  --component rust-systemd-literal \
+  --component rust-service-systemd \
+  --component rust-service-launchd \
   --manifest-sha256 "$MANIFEST_SHA256"

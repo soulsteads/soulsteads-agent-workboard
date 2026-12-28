@@ -701,17 +701,23 @@ enrollment to match.
 
 ### User service
 
-For a current-source user service, the default target is
+On Linux, the default user service target is
 `$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service` (or
 `$HOME/.config/systemd/user/...` when `XDG_CONFIG_HOME` is unset):
 
 ```sh
+soulsteads-workboard setup
 soulsteads-workboard service install --user
-# Manual lifecycle actions; the installer did not run these:
-systemctl --user daemon-reload
-systemctl --user enable --now soulsteads-workboard.service
-systemctl --user status soulsteads-workboard.service
+soulsteads-workboard service enable
+soulsteads-workboard service start
+soulsteads-workboard service status --json
 ```
+
+Keep the key printed by setup for issue-board sign-in. If the Linux Workboard
+desktop app is installed, open it with `soulsteads-workboard app`.
+
+On macOS, the same user service commands manage
+`~/Library/LaunchAgents/org.soulsteads.workboard.plist`.
 
 For the pinned older release, create the private parent manually and provide
 `--db "$HOME/.soulsteads/workboard/workboard.sqlite3"` explicitly. That
@@ -719,10 +725,21 @@ release has no default-path launch guard. The Bash bootstrap checks the
 implicit database before use, but only a current-source executable can
 retain that policy on later independent service restarts.
 
-Pause a running user service with `systemctl --user stop soulsteads-workboard.service`.
-Start it again with `systemctl --user start soulsteads-workboard.service`, or use
-`systemctl --user restart soulsteads-workboard.service` to reload it. These commands
-keep the existing database and key.
+Use `service stop` to pause the listener, `service restart` to reload it, and
+`service disable` to turn off start at login. Remove the service definition
+with `soulsteads-workboard service uninstall --yes`. Its database and key stay
+in the existing installation.
+
+To use the owner account from a fresh foreground setup in the installed user
+service, supply its directory when installing:
+
+```sh
+soulsteads-workboard --human-auth-dir "$HOME/.soulsteads/workboard/humans" \
+  service install --user --human-dev-allow-http-loopback
+```
+
+For a dedicated HTTPS reverse proxy, supply its exact `--human-origin` instead
+of the local loopback option.
 
 ### System service
 

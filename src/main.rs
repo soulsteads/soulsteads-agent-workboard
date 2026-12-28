@@ -1,6 +1,9 @@
 mod account_cli;
 #[path = "../web/platform-ui/product_app.rs"]
 mod product_app;
+#[path = "../web/platform-ui/user_service.rs"]
+#[allow(dead_code)]
+mod user_service;
 
 use agent_workboard::{Command, Store, accounts::Accounts, mcp, web};
 use clap::{Parser, Subcommand};
@@ -92,7 +95,7 @@ enum Mode {
     },
     /// Open the independently installed Workboard desktop app.
     App {
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
         /// Open a fresh installation's private enrollment launcher.
         #[arg(long)]
@@ -111,8 +114,59 @@ enum Mode {
 
 #[derive(Subcommand)]
 enum ServiceCommand {
-    /// Write a new unit only; it never enables, starts, or opens the database.
+    /// Write a new service definition without starting it.
     Install(ServiceInstall),
+    Start(ServiceControl),
+    Stop(ServiceControl),
+    Restart(ServiceControl),
+    Status(ServiceControl),
+    Enable(ServiceControl),
+    Disable(ServiceControl),
+    /// Remove the service definition and keep the Workboard database and configuration.
+    Uninstall {
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct ServiceControl {
+    /// Print machine-readable lifecycle status.
+    #[arg(long)]
+    json: bool,
+}
+
+impl ServiceCommand {
+    fn control(self) -> Result<(), serde_json::Value> {
+        let (action, json) = match self {
+            Self::Start(options) => ("start", options.json),
+            Self::Stop(options) => ("stop", options.json),
+            Self::Restart(options) => ("restart", options.json),
+            Self::Status(options) => ("status", options.json),
+            Self::Enable(options) => ("enable", options.json),
+            Self::Disable(options) => ("disable", options.json),
+            Self::Uninstall { yes: true, json } => ("uninstall", json),
+            Self::Uninstall { .. } => {
+                return Err(invalid(
+                    "Pass --yes to uninstall the Workboard user service.",
+                ));
+            }
+            Self::Install(_) => unreachable!("service installation is handled separately"),
+        };
+        let output = user_service::control(
+            UNIT_NAME,
+            Some(LAUNCHD_LABEL),
+            &user_service_definition()?,
+            &std::env::current_exe().map_err(io_error)?,
+            action,
+            json,
+        )
+        .map_err(io_error)?;
+        println!("{}", output.trim_end());
+        Ok(())
+    }
 }
 
 #[derive(clap::Args)]
@@ -132,12 +186,19 @@ struct ServiceInstall {
     /// Choose a loopback port for the installed service (default: 7878).
     #[arg(long, conflicts_with = "web_settings", value_parser = clap::value_parser!(u16).range(1024..))]
     port: Option<u16>,
+    /// Exact HTTPS origin used by a dedicated human-account reverse proxy.
+    #[arg(long, conflicts_with = "human_dev_allow_http_loopback")]
+    human_origin: Option<String>,
+    /// Allow human sign-in at a direct local dashboard.
+    #[arg(long)]
+    human_dev_allow_http_loopback: bool,
     /// Print the unit instead of writing it.
     #[arg(long)]
     dry_run: bool,
 }
 
 const UNIT_NAME: &str = "soulsteads-workboard.service";
+const LAUNCHD_LABEL: &str = "org.soulsteads.workboard";
 const SYSTEM_DATABASE: &str = "/var/lib/soulsteads/workboard/workboard.sqlite3";
 const DEFAULT_WEB_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7878);
@@ -312,6 +373,20 @@ fn user_unit_directory() -> Result<PathBuf, serde_json::Value> {
     Ok(home.join(".config/systemd/user"))
 }
 
+fn user_service_definition() -> Result<PathBuf, serde_json::Value> {
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| invalid("HOME must be an absolute path for a LaunchAgent."))?;
+        Ok(home
+            .join("Library/LaunchAgents")
+            .join(format!("{LAUNCHD_LABEL}.plist")))
+    } else {
+        Ok(user_unit_directory()?.join(UNIT_NAME))
+    }
+}
+
 fn validated_system_account(name: &str) -> Result<(), serde_json::Value> {
     if name.is_empty()
         || !(name.as_bytes()[0].is_ascii_alphabetic() || name.starts_with('_'))
@@ -335,21 +410,13 @@ fn validated_system_account(name: &str) -> Result<(), serde_json::Value> {
     Ok(())
 }
 
-fn rendered_unit(
-    executable: &Path,
-    database: &Path,
-    actor: &str,
-    system_user: Option<&str>,
-    private_default: bool,
-    web_settings: Option<&Path>,
-    port: Option<u16>,
-) -> Result<String, serde_json::Value> {
-    let executable = executable
-        .to_str()
-        .ok_or_else(|| invalid("current executable path must be valid UTF-8"))?;
-    let database = database
-        .to_str()
-        .ok_or_else(|| invalid("service database path must be valid UTF-8"))?;
+struct HumanService<'a> {
+    accounts: Option<&'a Path>,
+    origin: Option<&'a str>,
+    direct_local: bool,
+}
+
+fn rendered_unit(arguments: &[String], system_user: Option<&str>) -> String {
     let mut unit = String::from(
         "[Unit]\nDescription=Soulsteads Workboard dashboard\nAfter=network.target\n\n[Service]\nType=simple\n",
     );
@@ -359,25 +426,6 @@ fn rendered_unit(
         unit.push('\n');
     }
     unit.push_str("UMask=0077\nRestart=on-failure\nRestartSec=5s\nExecStart=");
-    let mut arguments = vec![executable, "--db", database];
-    if private_default {
-        arguments.push("--private-default-db");
-    }
-    arguments.extend(["--actor", actor, "web"]);
-    let listen;
-    if let Some(settings) = web_settings {
-        let settings = settings
-            .to_str()
-            .ok_or_else(|| invalid("web settings path must be valid UTF-8"))?;
-        arguments.extend(["--web-settings", settings]);
-    } else {
-        listen = SocketAddr::from((
-            Ipv4Addr::LOCALHOST,
-            port.unwrap_or(DEFAULT_WEB_LISTEN.port()),
-        ))
-        .to_string();
-        arguments.extend(["--listen", &listen]);
-    }
     for argument in arguments {
         unit.push_str(&systemd_argument(argument));
         unit.push(' ');
@@ -390,7 +438,81 @@ fn rendered_unit(
         "default.target"
     });
     unit.push('\n');
-    Ok(unit)
+    unit
+}
+
+fn service_arguments(
+    executable: &Path,
+    database: &Path,
+    actor: &str,
+    private_default: bool,
+    web_settings: Option<&Path>,
+    port: Option<u16>,
+    human: HumanService<'_>,
+) -> Result<Vec<String>, serde_json::Value> {
+    let executable = executable
+        .to_str()
+        .ok_or_else(|| invalid("Executable path must be valid UTF-8."))?;
+    let database = database
+        .to_str()
+        .ok_or_else(|| invalid("Service database path must be valid UTF-8."))?;
+    let mut arguments = vec![executable.to_string(), "--db".into(), database.into()];
+    if private_default {
+        arguments.push("--private-default-db".into());
+    }
+    if let Some(accounts) = human.accounts {
+        let path = accounts
+            .to_str()
+            .ok_or_else(|| invalid("Human account path must be valid UTF-8."))?;
+        arguments.extend(["--human-auth-dir".into(), path.into()]);
+    }
+    arguments.extend(["--actor".into(), actor.into(), "web".into()]);
+    if let Some(settings) = web_settings {
+        let path = settings
+            .to_str()
+            .ok_or_else(|| invalid("Web settings path must be valid UTF-8."))?;
+        arguments.extend(["--web-settings".into(), path.into()]);
+    } else {
+        let listen = SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            port.unwrap_or(DEFAULT_WEB_LISTEN.port()),
+        ));
+        arguments.extend(["--listen".into(), listen.to_string()]);
+    }
+    if let Some(origin) = human.origin {
+        arguments.extend(["--human-origin".into(), origin.into()]);
+    } else if human.direct_local {
+        arguments.push("--human-dev-allow-http-loopback".into());
+    }
+    Ok(arguments)
+}
+
+fn rendered_launch_agent(arguments: &[String]) -> Result<String, serde_json::Value> {
+    let mut plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{LAUNCHD_LABEL}</string>
+<key>ProgramArguments</key><array>
+"#
+    );
+    for argument in arguments {
+        if argument.chars().any(char::is_control) {
+            return Err(invalid(
+                "A LaunchAgent argument contains a control character.",
+            ));
+        }
+        plist.push_str("<string>");
+        plist.push_str(
+            &argument
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        );
+        plist.push_str("</string>\n");
+    }
+    plist.push_str("</array>\n<key>Umask</key><integer>63</integer>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n</dict></plist>\n");
+    Ok(plist)
 }
 
 fn write_new_unit(path: &Path, unit: &str) -> Result<(), serde_json::Value> {
@@ -419,6 +541,7 @@ fn install_service(
     database: &Path,
     private_default: bool,
     actor: &str,
+    human_accounts: Option<&Path>,
     options: ServiceInstall,
 ) -> Result<(), serde_json::Value> {
     let ServiceInstall {
@@ -427,10 +550,25 @@ fn install_service(
         run_as,
         web_settings,
         port,
+        human_origin,
+        human_dev_allow_http_loopback,
         dry_run,
     } = options;
     if user && system {
         return Err(invalid("choose at most one of --user and --system"));
+    }
+    if system && cfg!(target_os = "macos") {
+        return Err(invalid(
+            "System Workboard installation uses systemd. Install a user LaunchAgent on macOS.",
+        ));
+    }
+    if human_accounts.is_some_and(|path| !path.is_absolute())
+        || (human_origin.is_some() || human_dev_allow_http_loopback) && human_accounts.is_none()
+        || human_accounts.is_some() && human_origin.is_none() && !human_dev_allow_http_loopback
+    {
+        return Err(invalid(
+            "Human service setup requires an absolute --human-auth-dir and either --human-origin or --human-dev-allow-http-loopback.",
+        ));
     }
     if !database.is_absolute() {
         return Err(invalid("service install requires an absolute --db path"));
@@ -463,7 +601,7 @@ fn install_service(
         if run_as.is_some() {
             return Err(invalid("--run-as is only valid with --system"));
         }
-        (user_unit_directory()?.join(UNIT_NAME), None)
+        (user_service_definition()?, None)
     };
     if system && private_default {
         return Err(invalid(
@@ -475,15 +613,24 @@ fn install_service(
         // directories only when it actually starts.
         prepare_user_database(database, false)?;
     }
-    let unit = rendered_unit(
+    let arguments = service_arguments(
         &executable,
         database,
         actor,
-        system_user,
         private_default,
         web_settings.as_deref(),
         port,
+        HumanService {
+            accounts: human_accounts,
+            origin: human_origin.as_deref(),
+            direct_local: human_dev_allow_http_loopback,
+        },
     )?;
+    let unit = if cfg!(target_os = "macos") {
+        rendered_launch_agent(&arguments)?
+    } else {
+        rendered_unit(&arguments, system_user)
+    };
     if dry_run {
         print!("{unit}");
         return Ok(());
@@ -696,17 +843,26 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
     if let Mode::App { port, open_setup } = args.mode {
         return product_app::launch("workboard", port, open_setup.as_deref()).map_err(io_error);
     }
-    if let Mode::Service {
-        command: ServiceCommand::Install(options),
-    } = args.mode
-    {
-        let private_default = args.private_default_db || (args.db.is_none() && !options.system);
-        let database = match args.db {
-            Some(path) => path,
-            None if options.system => PathBuf::from(SYSTEM_DATABASE),
-            None => default_user_database()?,
+    if let Mode::Service { command } = args.mode {
+        return match command {
+            ServiceCommand::Install(options) => {
+                let private_default =
+                    args.private_default_db || (args.db.is_none() && !options.system);
+                let database = match args.db {
+                    Some(path) => path,
+                    None if options.system => PathBuf::from(SYSTEM_DATABASE),
+                    None => default_user_database()?,
+                };
+                install_service(
+                    &database,
+                    private_default,
+                    &args.actor,
+                    args.human_auth_dir.as_deref(),
+                    options,
+                )
+            }
+            action => action.control(),
         };
-        return install_service(&database, private_default, &args.actor, options);
     }
     if let Mode::Web {
         listen,
