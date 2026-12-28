@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.6.0
+
+Changes since [v0.5.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.5.0).
+
+### Added
+
+- Set up and sign in with named local human accounts, including explicit first-owner enrollment and recovery of a pending enrollment after closing a browser tab. Board Operators have bounded planning, private project membership and agent roster management without becoming an agent or receiving an agent key.
+- Create opt-in private projects with explicit membership and retain the existing shared project workflow. Activating private projects changes the local schema; follow the documented backup and access prerequisites.
+- Open the Workboard interface with the native `app` command, retain local sign-in across Linux app relaunches and use the service CLI to inspect, start, stop or restart the Linux user service.
+- Configure a loopback listener through the supported local settings file or explicit port, and inspect a worker's claims without displaying lease tokens.
+- Build the ordinary release incrementally using root `build.sh`, with explicit optional artifact installation and no silent replacement of an existing executable.
+
+### Changed
+
+- Guide first-project creation and first-owner setup on empty boards; improve phone search results, keyboard focus, activity pagination and sign-in display.
+- Refresh the dashboard with the verified shared Platform theme, improve setup/docs and provide eight translated READMEs. Preserve product-specific layout and current release packaging.
+- Install the published CLI through the single root `install.sh`. Direct curl-to-Bash examples work across the documented Linux and macOS archive platforms; explicit plan, foreground setup and Linux user-service start remain separate.
+- Standardize new user data and binary paths under `~/.soulsteads/`; keep explicit database overrides and separate system-service configuration. Improve Linuxbrew user service continuity with reviewed private executable copies.
+- Decode admitted MCP tool calls with official MCP models while retaining the existing exposed transport contract.
+
+### Fixed
+
+- Clear private draft and stale dashboard state on sign-out or access denial, preserve focus during live updates and warn before reloading an unfinished issue.
+- Honor selected listener settings during setup; make private systemd unit files and service directories restrictive, use the default config path for an empty XDG setting, and improve missing-service-file guidance.
+- Repair operator membership reconciliation and lock ordering, maintain independent review closure and qualify SQLite stopped-backup recovery and restored lease behavior.
+
+### Experimental and qualification only
+
+- Add non-default isolated SQLite workspace reference modules and passive task-state notification fixtures. They are not live team authentication, production PostgreSQL, automatic task notifications, or a new default data path.
+- Expand native two-human and sandboxed browser, service, installer and package qualification. Linux service management remains separate from macOS launchd; no new Mac service support is claimed.
+
 ## 0.5.0
 
 - Provide native Linux x86-64 and ARM64 and macOS Intel and Apple Silicon release archives, with Debian packages on both Linux architectures.
