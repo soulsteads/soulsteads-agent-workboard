@@ -76,6 +76,7 @@ opaque_id!(PrincipalId);
 opaque_id!(WorkspaceId);
 opaque_id!(ItemId);
 
+pub mod compat;
 mod domain;
 pub use domain::{
     SubmissionId, WorkApproval, WorkClaim, WorkEvent, WorkEvidence, WorkItem, WorkItemId,
