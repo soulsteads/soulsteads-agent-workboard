@@ -15,7 +15,7 @@ use std::{
 
 fn fixture() -> tempfile::TempDir {
     let home = test_support::private_dir();
-    let bin = home.path().join(".local/bin");
+    let bin = home.path().join(".soulsteads/bin");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -74,7 +74,10 @@ fn installed_ports_respect_direct_overrides_and_product_specific_settings() {
         }
         assert!(cmd.output().unwrap().status.success());
         assert_eq!(app(home, &[]), "--port\n8411\n");
-        assert!(!home.join(".soulsteads").exists());
+        let legacy = home.join("config/soulsteads/desktop/workboard.port");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "8414\n").unwrap();
+        assert_eq!(app(home, &[]), "--port\n8411\n");
         let unit = home.join("config/systemd/user/soulsteads-workboard.service");
         let content = fs::read_to_string(&unit).unwrap();
         fs::write(
@@ -85,9 +88,9 @@ fn installed_ports_respect_direct_overrides_and_product_specific_settings() {
         let refused = cli(home).env("DISPLAY", ":99").arg("app").output().unwrap();
         assert!(!refused.status.success());
         assert!(String::from_utf8_lossy(&refused.stdout).contains("app --port"));
-        let desktop = home.join("config/soulsteads/desktop");
+        let desktop = home.join(".soulsteads/workboard");
         fs::create_dir_all(&desktop).unwrap();
-        fs::write(desktop.join("workboard.port"), "8412\n").unwrap();
+        fs::write(desktop.join("desktop.port"), "8412\n").unwrap();
         assert_eq!(app(home, &[]), "--port\n8412\n");
         assert_eq!(app(home, &["--port", "8413"]), "--port\n8413\n");
     }

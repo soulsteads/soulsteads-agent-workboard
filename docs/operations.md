@@ -390,7 +390,7 @@ there, then choose **Sign in with a local account** in the app. Use the same
 `--db` or `--human-auth-dir` as setup for a custom location.
 
 The app checks an explicit `--port` first, then
-`${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads/desktop/workboard.port`,
+`~/.soulsteads/workboard/desktop.port`,
 then an active foreground setup or the listener saved in your installed
 Workboard user service. It uses port 7878 by default. After editing a service's
 web settings file, restart the service to apply the new port. Use
