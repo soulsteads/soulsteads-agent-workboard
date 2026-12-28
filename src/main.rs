@@ -652,7 +652,11 @@ fn install_service(
     println!("installed {}", target.display());
     Ok(())
 }
-fn setup(database: &Path, api_key: Option<&str>) -> Result<bool, serde_json::Value> {
+fn setup(
+    database: &Path,
+    api_key: Option<&str>,
+    foreground: bool,
+) -> Result<bool, serde_json::Value> {
     if api_key.is_some() {
         return Err(invalid(
             "Setup is a local operator command; unset WORKBOARD_API_KEY and omit --api-key",
@@ -725,10 +729,15 @@ fn setup(database: &Path, api_key: Option<&str>) -> Result<bool, serde_json::Val
         }
         Err(e) => return Err(io_error(e.error)),
     }
+    let message = if foreground {
+        "Save this private key for the issue board and agent access. Continue in the browser to create your local owner account."
+    } else {
+        "Save the browser key privately; it is shown only once. Start the web command separately."
+    };
     println!(
         "{}",
         json!({"ok":true,"created":true,"database":database,"project":"LOCAL",
-        "api_key":key["api_key"],"message":"Save the browser key privately; it is shown only once. Start the web command separately."})
+        "api_key":key["api_key"],"message":message})
     );
     Ok(true)
 }
@@ -740,7 +749,6 @@ fn setup_foreground(
     require_setup_code: bool,
 ) -> Result<(), serde_json::Value> {
     use std::io::IsTerminal;
-    use std::os::unix::fs::DirBuilderExt;
     if rustix::process::geteuid().is_root() {
         return Err(invalid(
             "Foreground setup is for a private user-owned Workboard.",
@@ -773,6 +781,11 @@ fn setup_foreground(
         .ok_or_else(|| invalid("Missing Workboard database directory."))?;
     let default_accounts = parent.join("humans");
     let accounts_dir = accounts_dir.unwrap_or(&default_accounts);
+    if accounts_dir == database {
+        return Err(invalid(
+            "Choose a separate directory for local accounts and a file for the board database.",
+        ));
+    }
     for path in [&*database, accounts_dir] {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -795,15 +808,21 @@ fn setup_foreground(
         let listener = tokio::net::TcpListener::bind(address)
             .await
             .map_err(io_error)?;
-        if !setup(&database, None)? {
-            return Err(invalid(
-                "Another setup already created this Workboard. Open the existing installation.",
-            ));
+        Accounts::create_private_directory(accounts_dir).map_err(|_| {
+            invalid("Choose a new account directory under an existing owner-controlled folder. Use an absolute path without symlinks or group-writable directories.")
+        })?;
+        // Only remove our empty reservation on failure. Never remove an
+        // existing directory, account files or another setup's database.
+        match setup(&database, None, true) {
+            Ok(true) => {}
+            result => {
+                let _ = fs::remove_dir(accounts_dir);
+                result?;
+                return Err(invalid(
+                    "Another setup already created this Workboard. Open the existing installation.",
+                ));
+            }
         }
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(accounts_dir)
-            .map_err(io_error)?;
         #[cfg(target_os = "linux")]
         let _desktop_hint = desktop::foreground_hint(
             accounts_dir,
@@ -927,7 +946,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
     }
     if private_default {
         if matches!(args.mode, Mode::Setup { .. }) && args.api_key.is_some() {
-            return setup(&database, args.api_key.as_deref()).map(|_| ());
+            return setup(&database, args.api_key.as_deref(), false).map(|_| ());
         }
         prepare_user_database(&database, true).map_err(|error| {
             if matches!(args.mode, Mode::Mcp) {
@@ -947,7 +966,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
     } = args.mode
     {
         if !foreground || args.api_key.is_some() {
-            return setup(&database, args.api_key.as_deref()).map(|_| ());
+            return setup(&database, args.api_key.as_deref(), false).map(|_| ());
         }
         return setup_foreground(
             &database,

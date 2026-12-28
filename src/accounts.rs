@@ -137,6 +137,10 @@ pub struct Accounts(
 );
 
 fn validate_dir(dir: &Path) -> Result<(), Error> {
+    validate_directory_chain(dir, true)
+}
+
+fn validate_directory_chain(dir: &Path, private_leaf: bool) -> Result<(), Error> {
     let uid = unsafe { libc::geteuid() };
     if !dir.is_absolute() || dir == Path::new("/") {
         return Err(Error::Storage);
@@ -153,7 +157,7 @@ fn validate_dir(dir: &Path) -> Result<(), Error> {
         if !md.is_dir() || (md.uid() != uid && md.uid() != 0) || md.mode() & 0o022 != 0 {
             return Err(Error::Storage);
         }
-        if prefix == dir && (md.uid() != uid || md.mode() & 0o7777 != 0o700) {
+        if private_leaf && prefix == dir && (md.uid() != uid || md.mode() & 0o7777 != 0o700) {
             return Err(Error::Storage);
         }
     }
@@ -370,6 +374,22 @@ fn create_store_with(
 }
 
 impl Accounts {
+    /// Reserve a fresh private account directory before publishing a board.
+    /// Existing parent directories may be readable but must remain trusted.
+    pub fn create_private_directory(dir: &Path) -> Result<(), Error> {
+        use std::os::unix::fs::DirBuilderExt;
+        if dir.file_name().is_none() {
+            return Err(Error::Storage);
+        }
+        validate_directory_chain(dir.parent().ok_or(Error::Storage)?, false)?;
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+        if let Err(error) = validate_dir(dir) {
+            let _ = fs::remove_dir(dir);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Existing local bootstrap remains supported, without browser enrollment.
     pub fn bootstrap(dir: &Path, username: &str, password: &str) -> Result<(), Error> {
         if !username_ok(username) {

@@ -101,6 +101,48 @@ fn concurrent_setup_issues_exactly_one_key() {
 }
 
 #[test]
+fn foreground_refuses_invalid_account_paths_before_publishing_a_board() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("board.sqlite3");
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let linked = dir.path().join("linked");
+    symlink(&shared, &linked).unwrap();
+    for accounts in [
+        dir.path().join("missing/humans"),
+        shared.join("humans"),
+        linked.join("humans"),
+        db.clone(),
+    ] {
+        let mut command = cli(&db);
+        for key in [
+            "WORKBOARD_MANAGER_SOCKET",
+            "WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256",
+            "WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256",
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "SSH_TTY",
+        ] {
+            command.env_remove(key);
+        }
+        let result = command
+            .arg("--human-auth-dir")
+            .arg(&accounts)
+            .args(["setup", "--foreground", "--port", "0"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!db.exists(), "failed setup must permit a clean retry");
+        assert!(!accounts.exists());
+        assert!(!String::from_utf8_lossy(&result.stdout).contains("api_key"));
+    }
+}
+
+#[test]
 fn implicit_user_setup_uses_only_private_soulsteads_paths_and_explicit_override_still_works() {
     if unsafe { libc::geteuid() } == 0 {
         return;
