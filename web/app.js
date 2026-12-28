@@ -3710,6 +3710,24 @@ document
     button.addEventListener("click", () => setView(button.dataset.view)),
   );
 const issueDialog = $("#issue-dialog");
+const unfinishedIssueForm = () =>
+  $(":is(#create-issue-dialog, #issue-dialog)[open] form:is([data-dirty], [data-saving='true'])");
+function warnBeforeIssueUnload(event) {
+  if (!unfinishedIssueForm()) return;
+  event.preventDefault();
+  event.returnValue = true;
+}
+const issueDraftObserver = new MutationObserver(() => {
+  if (unfinishedIssueForm()) window.addEventListener("beforeunload", warnBeforeIssueUnload);
+  else window.removeEventListener("beforeunload", warnBeforeIssueUnload);
+});
+for (const dialog of [createIssueDialog, issueDialog]) {
+  issueDraftObserver.observe(dialog, {
+    attributeFilter: ["open", "data-dirty", "data-saving"],
+    childList: true,
+    subtree: true,
+  });
+}
 const canCloseDetail = () =>
   canDismissDraft(issueDialog, "Discard unsaved changes to this issue?");
 $("#close-detail").addEventListener("click", () => {

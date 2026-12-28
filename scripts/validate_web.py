@@ -999,6 +999,71 @@ def validate_project_activity_page_overlap(browser, origin, agent_key, cli):
         assert not writes
 
 
+def validate_issue_reload_warning(browser, origin, agent_key):
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            page.goto(origin + "/?project=AG")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").press("Enter")
+
+            def attempt_reload(accept=False):
+                with page.expect_event("dialog", timeout=3000) as confirmation:
+                    page.once("dialog", lambda prompt: prompt.accept() if accept else prompt.dismiss())
+                    page.evaluate("location.reload()")
+                assert confirmation.value.type == "beforeunload"
+
+            title = f"Issue reload fixture {width}"
+            expect(page.locator("#create-issue")).to_be_visible()
+            page.locator("#create-issue").press("Enter")
+            create = page.get_by_role("dialog", name="Create issue")
+            create.get_by_label("Title", exact=True).fill(title)
+            create.get_by_label("Description", exact=True).fill("Check the shipment")
+            attempt_reload()
+            expect(create.get_by_label("Title", exact=True)).to_have_value(title)
+            expect(create.get_by_label("Description", exact=True)).to_have_value("Check the shipment")
+            create.get_by_role("button", name="Create issue", exact=True).press("Enter")
+            expect(create).not_to_be_visible()
+            card = page.get_by_role("button", name=title, exact=False)
+            card.press("Enter")
+
+            issue = page.locator("#issue-dialog")
+            issue.get_by_text("Edit issue", exact=True).press("Enter")
+            edit = issue.get_by_label("Title", exact=True)
+            comment = issue.get_by_label("Comment", exact=True)
+            edit.fill("Unsaved title edit")
+            comment.fill("Unsaved handoff")
+            attempt_reload()
+            expect(edit).to_have_value("Unsaved title edit")
+            expect(comment).to_have_value("Unsaved handoff")
+            with page.expect_event("framenavigated", predicate=lambda frame: frame == page.main_frame):
+                attempt_reload(accept=True)
+            expect(issue.get_by_role("heading", name=title, exact=True)).to_be_visible()
+            expect(comment).to_have_value("")
+
+            # A request started without editing a field still needs protection until readback.
+            def finish_after_reload_is_cancelled(route):
+                response = route.fetch()
+                assert response.ok
+                attempt_reload()
+                route.fulfill(response=response)
+
+            page.route("**/api/commands", finish_after_reload_is_cancelled, times=1)
+            issue.get_by_role("button", name="Update status", exact=True).press("Enter")
+            expect(issue.get_by_text("Issue status updated.", exact=True).first).to_be_visible()
+
+            prompts = []
+
+            def accept_unexpected_prompt(prompt):
+                prompts.append(prompt.type)
+                prompt.accept()
+
+            page.on("dialog", accept_unexpected_prompt)
+            page.reload()
+            expect(issue.get_by_role("heading", name=title, exact=True)).to_be_visible()
+            assert prompts == []
+
+
 def validate_live_project_activity_focus(browser, origin, agent_key, cli):
     project = "ACTIVITYFOCUS"
     cli({"op": "project_create", "key": project, "name": "Activity focus fixture"})
@@ -1839,6 +1904,7 @@ def validate(binary, screenshots, chromium):
                 validate_assignee_filter_values(browser, origin, management_key["api_key"], cli)
                 validate_missing_project_recovery(browser, origin, management_key["api_key"])
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
+                validate_issue_reload_warning(browser, origin, management_key["api_key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_historical_review(browser, origin, management_key["api_key"], cli)
                 validate_literal_labels(browser, origin, management_key["api_key"], cli)
