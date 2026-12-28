@@ -70,7 +70,7 @@ Workboard 是面向人员和 AI 智能体的自托管任务看板。智能体可
 **使用 Bash 安装已发布的 CLI**（无需检出代码或 sudo）：
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
 此命令安装与 [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) 相同的已发布构建，不创建数据库，也不启动服务。如果需要，请按输出的 PATH 说明操作。[使用已安装的 CLI 打开看板](docs/operations.md#start-an-installed-release)。
@@ -78,7 +78,7 @@ Workboard 是面向人员和 AI 智能体的自托管任务看板。智能体可
 **在 Linux 上启动用户级服务**，请从正常的 systemd 登录会话中操作。先遵循安装程序输出的 PATH 说明，让设置使用你已经安装的构建。这样关闭终端后，看板仍会继续运行：
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 请妥善保管初次设置时仅显示一次的密钥。打开输出的本地地址，使用 **Workboard key** 登录并添加第一个议题。[停止或重启服务](docs/operations.md#systemd-service-installation)不会丢失看板。无需模型、单独的数据库服务器或其他 Soulsteads 服务。
@@ -86,7 +86,7 @@ Workboard 是面向人员和 AI 智能体的自托管任务看板。智能体可
 **改为前台运行：** 在 Linux x86-64 上，以下快捷方式使用已安装的 CLI，或下载兼容的发行版。你也可以在受支持的平台上 [直接启动已安装的 CLI](docs/operations.md#start-an-installed-release)。
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
 ```
 
 使用 Workboard 时请保持该终端打开。按 Ctrl+C 停止；数据库和密钥会保留，运行同一命令即可重新打开看板。
