@@ -1,6 +1,8 @@
 const $ = (id) => document.getElementById(id);
 const form = $("human-login");
 const enrollment = $("human-enrollment");
+const recovery = $("owner-recovery");
+const codeHelp = $("owner-code-help");
 const logout = $("human-logout");
 const older = $("human-older");
 let active = null;
@@ -131,6 +133,7 @@ function loginPrompt(message = "", tone = "error") {
   $("human-status").textContent = "";
   older.hidden = true;
   enrollment.hidden = true;
+  recovery.hidden = codeHelp.hidden = true;
   form.hidden = false;
   notice(message, tone);
   $("human-username").focus();
@@ -143,35 +146,98 @@ function request(path, options = {}) {
 async function initialPrompt(message = "") {
   try {
     const response = await request("enrollment");
-    const result = response.ok ? await response.json() : null;
+    if (!response.ok) throw new Error();
+    const result = await response.json();
     if (result?.pending === true) {
       form.hidden = true;
+      // A host-issued code replaces both an unused launcher and a grant
+      // held in another window. Never persist the local grant across reloads.
+      if (!result.local) registrationGrant = "";
+      codeHelp.hidden = Boolean(registrationGrant);
       if (result.local && !registrationGrant) {
-        enrollment.hidden = true;
-        notice("Open the private Workboard setup launcher to create your username and password.", "success");
+        showRecovery(result.launcher_available
+          ? "Open the private Workboard setup launcher to create your username and password."
+          : "Finish setup in the window that opened the private link. If you closed it or the link expired, get a new enrollment code below.");
         return;
       }
+      recovery.hidden = true;
       enrollment.hidden = false;
       $("owner-code").required = !registrationGrant;
-      for (const id of ["owner-code", "owner-code-label", "owner-code-help"]) {
+      for (const id of ["owner-code", "owner-code-label"]) {
         $(id).hidden = Boolean(registrationGrant);
       }
       notice(message);
       $(registrationGrant ? "owner-username" : "owner-code").focus();
       return;
     }
-  } catch { /* Existing sign-in remains available. */ }
+  } catch {
+    if (registrationGrant || !recovery.hidden) {
+      showRecovery("Could not check account setup. Check the connection and try again in this window.");
+      return;
+    }
+    // Existing sign-in remains available.
+  }
   registrationGrant = "";
   loginPrompt(message);
+}
+
+function showRecovery(nextStep) {
+  notice();
+  enrollment.hidden = form.hidden = true;
+  recovery.hidden = false;
+  $("owner-next-step").textContent = nextStep;
+  $("owner-recheck").focus();
+}
+
+$("owner-recheck").addEventListener("click", async () => {
+  if (busy) return;
+  busy = true;
+  try { await initialPrompt(); }
+  finally { busy = false; }
+});
+
+function clearFieldError() {
+  const field = enrollment.querySelector('[aria-invalid="true"]');
+  field?.removeAttribute("aria-invalid");
+  field?.removeAttribute("aria-errormessage");
+  $("owner-field-error").hidden = true;
+}
+enrollment.addEventListener("input", (event) => {
+  if (event.target.hasAttribute("aria-invalid")) clearFieldError();
+});
+
+function correctField(field, message) {
+  const error = $("owner-field-error");
+  field.after(error);
+  error.textContent = message;
+  error.hidden = false;
+  field.setAttribute("aria-invalid", "true");
+  field.setAttribute("aria-errormessage", error.id);
+  field.focus();
 }
 
 enrollment.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (busy || enrollment.hidden) return;
+  clearFieldError();
+  notice();
   const button = enrollment.querySelector('button[type="submit"]');
   const username = $("owner-username").value;
   const code = $("owner-code");
   const password = $("owner-password");
+  if (!registrationGrant && !/^[a-zA-Z0-9_-]{43}$/.test(code.value)) {
+    codeHelp.open = true;
+    return correctField(code, "Enter the full 43-character code from the Workboard host.");
+  }
+  if (!$("owner-username").validity.valid) {
+    return correctField($("owner-username"), "Check your username. Try a name like alex-7.");
+  }
+  const bytes = new TextEncoder().encode(password.value).length;
+  if (bytes < 12) return correctField(password, "Choose a longer password of at least 12 bytes.");
+  if (bytes > 256) return correctField(password, "Shorten the password to 256 UTF-8 bytes or less.");
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(password.value)) {
+    return correctField(password, "Remove any control characters from the password.");
+  }
   const credentials = {username, password:password.value};
   const headers = {"Content-Type":"application/json"};
   if (registrationGrant) headers["X-Workboard-Local-Registration"] = registrationGrant;
@@ -192,9 +258,7 @@ enrollment.addEventListener("submit", async (event) => {
     if (registrationGrant && response.status === 403) registrationGrant = "";
   } catch { /* Read the setup state before advising another attempt. */ }
   finally { busy = button.disabled = false; }
-  await initialPrompt(registrationGrant
-    ? "Choose a valid username and a password of at least 12 characters, then try again."
-    : "Could not confirm owner enrollment. If the account was created, sign in. You can also issue a new setup code locally.");
+  await initialPrompt("Could not confirm owner enrollment. Sign in if the account was created, or check the setup instructions and try again.");
 });
 
 async function load(state, append = false) {

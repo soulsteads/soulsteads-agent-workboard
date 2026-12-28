@@ -363,6 +363,20 @@ without a graphical session, open the `open-setup.html` file printed by setup
 on that computer within 15 minutes. To enter a setup code yourself, add
 `--require-setup-code` and keep the host terminal private.
 
+If the setup window is still open, finish there. Refreshing or closing the
+window discards its one-use authorization. To recover a pending setup, keep
+Workboard running and issue a code in another private terminal on that
+computer. For a default installation, run this command.
+
+```sh
+soulsteads-workboard --human-auth-dir "$HOME/.soulsteads/workboard/humans" accounts issue-enrollment
+```
+
+For a custom location, select the original account directory, normally
+`humans` beside the database. Return to `/human`, choose **Check setup again**
+or reload, and use the code within 30 minutes. This replaces any older
+link or code. Issuance cannot replace an existing account.
+
 After creating the account, sign in at `/human` to manage Workboard settings
 and view the account roster. Save the Workboard key printed by setup for
 issue-board and agent access. Existing boards, managed launches, and scripted

@@ -410,22 +410,27 @@ async fn enrollment_state(
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let pending = human.0.accounts.enrollment_pending()?;
-        let local = if let Some(setup) = human.0.registration.as_ref()
-            && setup.registration.pending()
-        {
-            let local = human.0.accounts.local_enrollment_pending(&setup.ticket)?;
-            if !local {
+        // The launcher is removed as soon as the original window receives
+        // its grant. A second tab must not point back to that consumed file
+        // or request an enrollment code that has never been issued.
+        let launcher = if let Some(setup) = human.0.registration.as_ref() {
+            if pending && human.0.accounts.local_enrollment_pending(&setup.ticket)? {
+                Some(setup.registration.pending())
+            } else {
                 setup.registration.finish();
+                None
             }
-            local
         } else {
-            false
+            None
         };
-        Ok::<_, accounts::Error>((pending, local))
+        Ok::<_, accounts::Error>((pending, launcher))
     })
     .await
     {
-        Ok(Ok((true, true))) => Json(json!({"pending": true, "local": true})).into_response(),
+        Ok(Ok((true, Some(available)))) => {
+            Json(json!({"pending": true, "local": true, "launcher_available": available}))
+                .into_response()
+        }
         Ok(Ok((pending, _))) => Json(json!({"pending": pending})).into_response(),
         _ => unavailable(),
     }

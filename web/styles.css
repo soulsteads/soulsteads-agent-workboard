@@ -1888,22 +1888,29 @@ body.activity-admin main { max-width: 64rem; padding: clamp(1rem, 4vw, 3rem); }
 .human-brand { display:flex; align-items:center; gap:.55rem; margin-bottom:1rem; }
 .human-brand img { flex:none; }
 .human-brand .eyebrow { margin:0; }
-body.human-account:has(#human-login:not([hidden]), #human-enrollment:not([hidden])) {
+body.human-account:has(.human-login:not([hidden])) {
   min-height:100dvh; display:grid; place-items:center; padding:1rem;
 }
-body.human-account:has(#human-login:not([hidden]), #human-enrollment:not([hidden])) main {
+body.human-account:has(.human-login:not([hidden])) main {
   width:min(100%,28rem); max-width:28rem; padding:1.25rem; margin:0;
   background:white; border:1px solid var(--ss-line); border-top:3px solid var(--ss-primary);
   border-radius:.85rem; box-shadow:0 12px 26px rgb(19 33 49 / 8%);
 }
-body.human-account:has(#human-login:not([hidden]), #human-enrollment:not([hidden])) main > h1 {
+body.human-account:has(.human-login:not([hidden])) main > h1 {
   position:absolute; height:1px; width:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
 }
 .human-account .human-login { padding:0; border:0; box-shadow:none; background:transparent; margin:0 0 1rem; }
 .human-account .human-login h2 { font-size:clamp(1.45rem,5vw,1.9rem); line-height:1.25; margin-bottom:1rem; }
 .human-account .human-login label { font-weight:650; font-size:.9rem; }
-.human-account .human-login details { margin:.45rem 0 .8rem; font-size:.9rem; }
-.human-account .human-login summary { font-weight:650; cursor:pointer; }
+.human-account .human-login p, #owner-code-help { font-size:.9rem; line-height:1.45; margin:.45rem 0 .8rem; }
+.human-account .human-login input { min-height:44px; font-size:1rem; }
+.human-account .human-login input[aria-invalid="true"] { border-color:var(--ss-danger); }
+.human-account #owner-field-error { color:var(--ss-danger); font-weight:600; }
+.human-account .human-login button { min-height:44px; font-size:.95rem; justify-content:center; }
+#owner-code-help summary { font-weight:650; cursor:pointer; padding-block:.6rem; color:var(--ss-primary); }
+#owner-code-help > code { display:block; padding:.65rem; border-radius:.5rem; background:var(--ss-inset); overflow-wrap:anywhere; }
+.human-account #owner-display-form label, .human-account #owner-display-form button { font-size:.9rem; }
+.human-account #owner-display-form select { min-height:44px; font-size:1rem; }
 .human-success { padding:.75rem; border:1px solid #b5d9ca; background:#e8f3ef; border-radius:.5rem; color:#155b4e; font-size:.9rem; }
 
 .human-account #owner-settings {
@@ -1918,8 +1925,10 @@ body.human-account:has(#human-login:not([hidden]), #human-enrollment:not([hidden
 }
 
 .human-account .owner-checkbox input {
-  width: auto;
-  margin-block-start: .25rem;
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+  margin: .1rem 0 0;
 }
 
 .human-account #owner-storage {
