@@ -999,6 +999,66 @@ def validate_project_activity_page_overlap(browser, origin, agent_key, cli):
         assert not writes
 
 
+def validate_live_project_activity_focus(browser, origin, agent_key, cli):
+    project = "ACTIVITYFOCUS"
+    cli({"op": "project_create", "key": project, "name": "Activity focus fixture"})
+    issue = cli({"op": "issue_create", "project": project, "kind": "task", "title": "Keep the selected event"})
+
+    def comment(body):
+        cli({"op": "comment_add", "key": issue["key"], "body": body}, "atlas")
+
+    for index in range(105):
+        comment(f"Activity focus fixture {index}")
+
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            page.goto(f"{origin}/?project={project}&view=activity")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            rows = page.locator(".activity-list .event")
+            expect(rows).to_have_count(100)
+
+            # Adjacent events reference the same issue, so its key alone cannot restore focus.
+            def issue_button(row):
+                return row.get_by_role("button", name=issue["key"], exact=True)
+
+            issue_button(rows.filter(has=page.get_by_text("Activity focus fixture 70", exact=True))).focus()
+            page.keyboard.press("Tab")
+            selected = issue_button(rows.filter(has=page.get_by_text("Activity focus fixture 69", exact=True)))
+            expect(selected).to_be_focused()
+            expect(selected).to_be_in_viewport()
+            marker = f"Keyboard focus update at {width}px"
+            comment(marker)
+            expect(page.get_by_text(marker, exact=True)).to_be_visible()
+            expect(selected).to_be_focused()
+            expect(selected).to_be_in_viewport()
+            page.keyboard.press("Enter")
+            dialog = page.get_by_role("dialog", name=issue["title"])
+            expect(dialog).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).not_to_be_visible()
+
+            # Focus falls back to Activity when the bounded recent feed drops the selected event.
+            oldest = rows.last
+            boundary = oldest.locator(".event-payload").inner_text()
+            issue_button(oldest).focus()
+            marker = f"Activity head advances at {width}px"
+            comment(marker)
+            expect(page.get_by_text(marker, exact=True)).to_be_visible()
+            expect(rows.filter(has=page.get_by_text(boundary, exact=True))).to_have_count(0)
+            activity = page.locator('[data-view="activity"]')
+            expect(activity).to_be_focused()
+            expect(activity).to_be_in_viewport()
+
+            picker = page.get_by_role("combobox", name="Project", exact=True)
+            picker.focus()
+            marker = f"Unrelated focus update at {width}px"
+            comment(marker)
+            expect(page.get_by_text(marker, exact=True)).to_be_visible()
+            expect(picker).to_be_focused()
+
+
 def validate_live_create_sprint_choices(browser, origin, agent_key, cli):
     for width, project in ((390, "DRAFTMOBILE"), (1280, "DRAFTDESKTOP")):
         cli({"op": "project_create", "key": project, "name": "Live create issue sprint choices"})
@@ -1790,6 +1850,7 @@ def validate(binary, screenshots, chromium):
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
                 validate_project_activity_page_overlap(browser, origin, management_key["api_key"], cli)
+                validate_live_project_activity_focus(browser, origin, management_key["api_key"], cli)
                 validate_live_create_sprint_choices(browser, origin, management_key["api_key"], cli)
                 validate_agent_open_workload(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)

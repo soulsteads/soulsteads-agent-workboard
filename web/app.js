@@ -1789,7 +1789,7 @@ function eventNode(event) {
     ` ${actionNames[event.action] || event.action.replaceAll("_", " ")}`,
   );
   const meta = h("div", { className: "event-meta" });
-  if (event.issue) meta.append(issueLink(event.issue));
+  if (event.issue) meta.append(issueLink(event.issue, null, { "data-activity-event": event.id }));
   if (event.data?.state) meta.append(stateBadge(event.data.state));
   meta.append(h("span", {}, `Event #${event.id}`));
   const body =
@@ -1815,25 +1815,24 @@ function mergedEvents() {
   return [...map.values()].sort((a, b) => b.id - a.id);
 }
 function renderActivity() {
+  const content = $("#content");
+  const active = document.activeElement;
+  const focusedEvent = content.contains(active) ? active.dataset.activityEvent : null;
+  const bounds = focusedEvent ? active.getBoundingClientRect() : null;
+  const wasVisible = bounds && bounds.bottom > 0 && bounds.top < window.innerHeight;
   const events = mergedEvents();
   $("#issue-count").textContent = events.length;
-  if (!events.length) {
-    $("#content").replaceChildren(
-      empty(
+  const nodes = [events.length
+    ? h("div", { className: "activity-list" }, events.map(eventNode))
+    : empty(
         "No activity yet",
         "Claims, updates, comments and state changes will appear here as agents work.",
         viewSymbols.activity,
-      ),
-    );
-    return;
-  }
-  const nodes = [
-    h("div", { className: "activity-list" }, events.map(eventNode)),
-  ];
+      )];
   const before = activityLoaded
     ? activityCursor
     : snapshot.activity.next_before;
-  if (before)
+  if (events.length && before)
     nodes.push(
       h(
         "button",
@@ -1881,7 +1880,11 @@ function renderActivity() {
         "Load earlier activity",
       ),
     );
-  $("#content").replaceChildren(...nodes);
+  content.replaceChildren(...nodes);
+  if (focusedEvent && document.activeElement === document.body) {
+    const replacement = content.querySelector(`[data-activity-event="${CSS.escape(focusedEvent)}"]`);
+    (replacement || $('[data-view="activity"]')).focus({ preventScroll: !wasVisible });
+  }
 }
 function handleError(error) {
   if (error.unauthorized) authPrompt(error.message);
