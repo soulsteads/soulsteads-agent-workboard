@@ -80,6 +80,17 @@ The owner and root must keep the path stable; this is not a descriptor-bound
 SQLite engine open or isolation from a hostile process running under the
 same UID. Do not point it at real state or run it over untrusted directories.
 
+A legitimate SQLite rollback journal can disappear while a second connection
+opens because the writer commits. The sidecar check validates the single
+observed filesystem metadata record (type, owner, mode, link count) rather
+than looking up the same pathname a second time. An observed unsafe sidecar
+still fails even if it disappears afterward. Header validation, private
+physical ancestry, fixed filename and no-clobber creation rules are unchanged.
+This is not a descriptor-bound defense against an untrusted local writer.
+The isolated regression uses actual SQLite journal creation and writer commit
+while the opener is between observation and validation; it does not establish
+that every earlier intermittent open failure had this cause.
+
 Each test uses a fresh mode-0700 temporary directory. The fixtures use real
 SQLite transactions and a persistent file: two humans, two agents and two
 same-named workspaces with separate items; explicit same-workspace read/write
