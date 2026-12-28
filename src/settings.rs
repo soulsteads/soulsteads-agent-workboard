@@ -386,7 +386,7 @@ mod tests {
 
     #[tokio::test]
     async fn display_prefs_and_storage_reviews_keep_independent_revisions() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_support::private_dir();
         let board = tempfile::NamedTempFile::new_in(root.path()).unwrap();
         let installation = Installation::new(board.path()).unwrap();
         let local = Intent::Local {};
