@@ -1,13 +1,26 @@
 //! Embedded observer dashboard and authenticated agent HTTP access.
 mod human;
+#[rustfmt::skip]
 #[path = "../web/platform-ui/local_registration.rs"]
 mod local_registration;
+mod settings;
 
 struct FreshOwnerSetup {
     registration: local_registration::Registration,
     ticket: String,
 }
-mod settings;
+
+/// Give the local desktop only a port and a file path. The server still
+/// validates the registration proof and durable pending state on redemption.
+#[cfg(target_os = "linux")]
+pub fn pending_owner_launcher(dir: &std::path::Path) -> Option<(u16, std::path::PathBuf)> {
+    let port = local_registration::Registration::pending_port(dir, "workboard").ok()??;
+    let accounts = Accounts::open(dir).ok()?;
+    accounts
+        .enrollment_pending()
+        .ok()?
+        .then(|| (port, dir.join(local_registration::FILE)))
+}
 
 use crate::accounts::{Accounts, Identity};
 use crate::store::{BoardRead, OperatorSession};

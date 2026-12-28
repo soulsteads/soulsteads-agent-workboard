@@ -28,6 +28,7 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+#[rustfmt::skip]
 #[path = "../../web/platform-ui/loopback_cookie.rs"]
 mod loopback_cookie;
 

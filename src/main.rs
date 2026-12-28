@@ -1,6 +1,10 @@
 mod account_cli;
+#[cfg(target_os = "linux")]
+mod desktop;
+#[rustfmt::skip]
 #[path = "../web/platform-ui/product_app.rs"]
 mod product_app;
+#[rustfmt::skip]
 #[path = "../web/platform-ui/user_service.rs"]
 #[allow(dead_code)]
 mod user_service;
@@ -95,9 +99,10 @@ enum Mode {
     },
     /// Open the independently installed Workboard desktop app.
     App {
+        /// Override the desktop preference and the discovered local listener.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
-        /// Open a fresh installation's private enrollment launcher.
+        /// Use a specific private launcher. Fresh local setup is detected automatically.
         #[arg(long)]
         open_setup: Option<PathBuf>,
     },
@@ -105,7 +110,7 @@ enum Mode {
     Accounts(account_cli::Args),
     /// Review and change installation display preferences on the Workboard host.
     Settings(agent_workboard::settings::Args),
-    /// Install a systemd unit for the foreground dashboard server.
+    /// Install or control the Workboard dashboard service.
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
@@ -799,6 +804,12 @@ fn setup_foreground(
             .mode(0o700)
             .create(accounts_dir)
             .map_err(io_error)?;
+        #[cfg(target_os = "linux")]
+        let _desktop_hint = desktop::foreground_hint(
+            accounts_dir,
+            listener.local_addr().map_err(io_error)?.port(),
+        )
+        .ok();
         let store = Store::open(&database).map_err(|error| error.json())?;
         web::serve_fresh_local(
             store,
@@ -841,6 +852,14 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         return Ok(());
     }
     if let Mode::App { port, open_setup } = args.mode {
+        #[cfg(target_os = "linux")]
+        return desktop::open(
+            port,
+            open_setup.as_deref(),
+            args.human_auth_dir.as_deref(),
+            args.db.as_deref(),
+        );
+        #[cfg(not(target_os = "linux"))]
         return product_app::launch("workboard", port, open_setup.as_deref()).map_err(io_error);
     }
     if let Mode::Service { command } = args.mode {

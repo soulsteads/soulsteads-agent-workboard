@@ -368,10 +368,19 @@ and view the account roster. Save the Workboard key printed by setup for
 issue-board and agent access. Existing boards, managed launches, and scripted
 `setup` retain their current setup paths.
 
-With the Linux Workboard desktop app installed, use `soulsteads-workboard app`
-to open the running board. Pass `--port` if your service uses a different port.
-To complete fresh owner setup in that app, add `--open-setup` with the absolute
-path printed by the setup command.
+With the [Linux Workboard app](https://github.com/soulsteads/soulsteads-platform/blob/a2ba9d0/docs/desktop-apps.md#build-and-install-on-linux)
+installed, use `soulsteads-workboard app` to open your running board.
+It finds a fresh local setup, including a custom port and any unopened
+account form. If the form is already open in your browser, finish registration
+there, then choose **Sign in with a local account** in the app. Use the same
+`--db` or `--human-auth-dir` as setup for a custom location.
+
+The app checks an explicit `--port` first, then
+`${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads/desktop/workboard.port`,
+then an active foreground setup or the listener saved in your installed
+Workboard user service. It uses port 7878 by default. After editing a service's
+web settings file, restart the service to apply the new port. Use
+`soulsteads-workboard app --port PORT` for a separate listener.
 
 Local accounts have exactly one role. They are separate from agents even when
 the names match. Human sessions do not open the agent event stream or administer
