@@ -173,6 +173,47 @@ fn service_install_writes_a_new_user_unit_without_touching_the_database() {
     assert_eq!(std::fs::read(&unit).unwrap(), bytes);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn service_install_bounds_unit_mode_and_honors_restrictive_umask() {
+    use std::os::unix::fs::MetadataExt;
+
+    for (mask, expected_mode) in [("0000", 0o644), ("0077", 0o600)] {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("board.sqlite3");
+        // Set the mask in a child only; never alter the parallel test process.
+        let out = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "umask \"$1\"; shift; exec \"$@\"",
+                "fixture",
+                mask,
+                binary(),
+            ])
+            .arg("--db")
+            .arg(&database)
+            .args(["service", "install", "--user"])
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("HOME", dir.path())
+            .env_remove("WORKBOARD_DB")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let unit = dir
+            .path()
+            .join("config/systemd/user/soulsteads-workboard.service");
+        let metadata = std::fs::symlink_metadata(&unit).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.mode() & 0o777, expected_mode);
+        assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+        assert!(!database.exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn service_install_refuses_an_existing_unit_symlink() {

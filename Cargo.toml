@@ -15,6 +15,8 @@ path = "src/main.rs"
 [features]
 # Dormant, isolated account-store preview. No product role or routes.
 human-project-reader-preview = []
+# Internal library experiment; no CLI/API/MCP route or default state change.
+workspace-preview = []
 
 [dependencies]
 argon2 = "0.5.3"

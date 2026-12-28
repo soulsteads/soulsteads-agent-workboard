@@ -374,9 +374,12 @@ fn rendered_unit(
 }
 
 fn write_new_unit(path: &Path, unit: &str) -> Result<(), serde_json::Value> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o644)
         .open(path)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
