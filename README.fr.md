@@ -73,7 +73,7 @@ Ouvrez un ticket terminé pour voir ce que l’agent exécutant a soumis et ce q
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-Cette commande installe le même build publié que [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), sans créer de base de données ni lancer de service. Suivez les instructions PATH affichées si nécessaire. [Ouvrez votre tableau avec la CLI installée](docs/operations.md#start-an-installed-release).
+Cette commande installe la dernière version stable publiée de la CLI, sans créer de base de données ni lancer de service. Suivez les instructions PATH affichées si nécessaire. [Ouvrez votre tableau avec la CLI installée](docs/operations.md#start-an-installed-release).
 
 **Lancez un service utilisateur sous Linux** depuis votre session de connexion systemd habituelle. Suivez d’abord les instructions PATH affichées par l’installateur pour que la configuration utilise votre build installé. Ainsi, votre tableau continue de fonctionner lorsque vous fermez le terminal :
 

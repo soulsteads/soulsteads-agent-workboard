@@ -14,13 +14,16 @@ import urllib.request
 # An incomplete compound command must not create a database, install files,
 # or register a service. A complete dry run and plan remain write-free.
 root = Path(__file__).resolve().parents[1]
-with tempfile.TemporaryDirectory(prefix="workboard-installer-stream-") as scratch:
+# Dynamic release mode validates the installation path even for a dry run;
+# a root-owned sticky /tmp is a download parent, not an install ancestor.
+parent = Path(os.environ.get("RUNNER_TEMP") or str(Path.home())).resolve()
+with tempfile.TemporaryDirectory(prefix="workboard-installer-stream-", dir=parent) as scratch:
     home = Path(scratch).resolve()
     env = dict(os.environ, HOME=str(home), TMPDIR=str(home))
     env.pop("SOULSTEADS_BIN_DIR", None)
     env.pop("WORKBOARD_DB", None)
     for script, args, expected in (
-        (root / "install.sh", ["--dry-run"], "v0.5.0"),
+        (root / "install.sh", ["--dry-run"], "workboard v"),
         (root / "install.sh", ["--plan"], "No files changed."),
     ):
         source = script.read_bytes()
@@ -31,8 +34,11 @@ with tempfile.TemporaryDirectory(prefix="workboard-installer-stream-") as scratc
                                            env=env, cwd=home, capture_output=True, timeout=10)
                 assert truncated.returncode != 0, truncated.stderr
                 assert not list(home.iterdir()), "Incomplete installer wrote files"
+        # Dynamic release selection reads the official tag and manifest over
+        # HTTPS; the local-only setup plan retains the short timeout.
         complete = subprocess.run(["bash", "-s", "--", *args], input=source,
-                                  env=env, cwd=home, capture_output=True, timeout=10)
+                                  env=env, cwd=home, capture_output=True,
+                                  timeout=90 if args == ["--dry-run"] else 10)
         assert complete.returncode == 0 and expected.encode() in complete.stdout, complete.stderr
         assert not list(home.iterdir()), "Installer dry run or plan wrote files"
     incompatible = subprocess.run(["bash", "-s", "--", "--plan", "--start"], input=source,

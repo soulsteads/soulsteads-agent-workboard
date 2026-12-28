@@ -73,7 +73,7 @@ Abra uma issue concluída para ver o que foi enviado pelo agente responsável e 
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-Isso instala o mesmo build publicado que o [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), sem criar um banco de dados nem iniciar um serviço. Siga as instruções de PATH exibidas, se necessário. [Abra seu quadro usando a CLI instalada](docs/operations.md#start-an-installed-release).
+Isso instala a versão estável mais recente publicada da CLI, sem criar um banco de dados nem iniciar um serviço. Siga as instruções de PATH exibidas, se necessário. [Abra seu quadro usando a CLI instalada](docs/operations.md#start-an-installed-release).
 
 **Inicie um serviço por usuário no Linux** a partir de sua sessão normal de login com systemd. Siga primeiro as instruções de PATH exibidas pelo instalador, para que a configuração use o build instalado. Isso mantém seu quadro funcionando ao fechar o terminal:
 

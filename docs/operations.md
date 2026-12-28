@@ -632,8 +632,16 @@ The downloaded release requires
 Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
 is already installed, the script can use it instead.
 
-From a checkout, run `bash install.sh` to install the published CLI, or use
-`bash install.sh --plan` to see the setup plan without changing anything. To review
+From a checkout, run `bash install.sh` to install the latest stable published CLI,
+`bash install.sh --version v0.5.0` for an exact supported published numeric tag,
+or `bash install.sh --source` to build official main using the locked native
+entrypoint. Use `--dry-run` to preview a release or source selection and
+`bash install.sh --plan` to see the setup plan without changing anything.
+The release installer verifies the official GitHub release's complete checksum
+manifest and selected executable identity before publication. It does not
+silently fall back to source or replace a different installed executable.
+Source mode requires the usual build prerequisites (Rust/Cargo, Python 3 for
+the explicit staged install, Git and the documented platform build tools). To review
 before running, download `install.sh` from a specific commit you trust, read
 it locally, then run it with your chosen option.
 

@@ -68,7 +68,7 @@ Open a finished issue to see what the worker submitted and what an independent r
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-This installs the same published build as [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) without creating a database or starting a service. Follow the printed PATH instructions if needed. [Open your board with the installed CLI](docs/operations.md#start-an-installed-release).
+This installs the latest stable published CLI without creating a database or starting a service. Follow the printed PATH instructions if needed. [Open your board with the installed CLI](docs/operations.md#start-an-installed-release).
 
 **Start a per-user service on Linux** from your normal systemd login session. Follow the PATH instructions printed by your installer first, so setup uses your installed build. This keeps your board running when you close the terminal:
 

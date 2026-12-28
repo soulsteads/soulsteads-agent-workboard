@@ -135,7 +135,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install the pinned published archive and exercise first use
+      - name: Install the selected stable published archive and exercise first use
         shell: bash
         run: |
           scratch=$(mktemp -d "$RUNNER_TEMP/published-install.XXXXXXXX")
@@ -143,7 +143,11 @@ jobs:
           export HOME="$scratch"
           unset SOULSTEADS_BIN_DIR
           unset WORKBOARD_API_KEY WORKBOARD_ACTOR
+          selection=$(bash install.sh --dry-run)
+          IFS= read -r first_line <<< "$selection"
+          [[ $first_line =~ ^workboard[[:space:]](v[0-9]+\.[0-9]+\.[0-9]+)[[:space:]] ]]
+          selected=${BASH_REMATCH[1]}
           cat install.sh | bash
           binary="$HOME/.soulsteads/bin/soulsteads-workboard"
-          "$binary" --version | grep -F '0.5.0'
+          test "$("$binary" --version)" = "soulsteads-workboard ${selected#v}"
           python3 -B tests/release_install_smoke.py "$binary"
