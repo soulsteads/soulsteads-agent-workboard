@@ -15,7 +15,7 @@ use std::{
 use uuid::Uuid;
 
 const APPLICATION_ID: i32 = 0x5742_5031; // WBP1, intentionally distinct from the board.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 const SCHEMA: &str = "
 CREATE TABLE principals (
     id TEXT PRIMARY KEY NOT NULL,
@@ -75,6 +75,12 @@ macro_rules! opaque_id {
 opaque_id!(PrincipalId);
 opaque_id!(WorkspaceId);
 opaque_id!(ItemId);
+
+mod domain;
+pub use domain::{
+    SubmissionId, WorkApproval, WorkClaim, WorkEvent, WorkEvidence, WorkItem, WorkItemId,
+    WorkState, WorkSubmission,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrincipalKind {
@@ -363,6 +369,7 @@ impl Repository {
         conn.pragma_update(None, "synchronous", "FULL")?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(domain::DOMAIN_SCHEMA)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
@@ -901,12 +908,14 @@ mod tests {
         fs::remove_file(path.with_file_name("workspace-pilot.sqlite3-journal")).unwrap();
         let db = Repository::create(&path).unwrap();
         drop(db);
-        let raw = Connection::open(&path).unwrap();
-        raw.pragma_update(None, "user_version", 1).unwrap();
-        drop(raw);
-        let old_contents = fs::read(&path).unwrap();
-        assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
-        assert_eq!(fs::read(&path).unwrap(), old_contents);
+        for old in [1, 2] {
+            let raw = Connection::open(&path).unwrap();
+            raw.pragma_update(None, "user_version", old).unwrap();
+            drop(raw);
+            let old_contents = fs::read(&path).unwrap();
+            assert!(matches!(Repository::open(&path), Err(Error::InvalidStore)));
+            assert_eq!(fs::read(&path).unwrap(), old_contents);
+        }
         let raw = Connection::open(&path).unwrap();
         raw.pragma_update(None, "user_version", VERSION).unwrap();
         drop(raw);
