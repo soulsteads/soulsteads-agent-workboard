@@ -143,7 +143,7 @@ jobs:
           export HOME="$scratch"
           unset SOULSTEADS_BIN_DIR
           unset WORKBOARD_API_KEY WORKBOARD_ACTOR
-          cat scripts/install-release.sh | bash
+          cat install.sh | bash
           binary="$HOME/.soulsteads/bin/soulsteads-workboard"
           "$binary" --version | grep -F '0.5.0'
           python3 -B tests/release_install_smoke.py "$binary"

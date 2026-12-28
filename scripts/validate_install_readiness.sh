@@ -45,10 +45,10 @@ unset WORKBOARD_API_KEY WORKBOARD_DB
 
 # Planning remains write-free, and the shell's implicit database matches the
 # newly installed CLI. Explicit environment/argument selections still win.
-plan=$(bash "$installer")
+plan=$(bash "$installer" --plan)
 grep -Fxq "Database: $HOME/.soulsteads/workboard/workboard.sqlite3" <<<"$plan"
 grep -Fxq "Local URL: http://127.0.0.1:7878" <<<"$plan"
-plan=$(bash "$installer" --port 8188)
+plan=$(bash "$installer" --plan --port 8188)
 grep -Fxq 'Local URL: http://127.0.0.1:8188' <<<"$plan"
 for bad in 0 1023 65536 00008080 8080oops '8080+1'; do
     if bash "$installer" --port "$bad" >/dev/null 2>&1; then
@@ -59,7 +59,7 @@ if bash "$installer" --port 8188 --web-settings "$tmp/config.json" >/dev/null 2>
     echo 'Expected conflicting options to be rejected' >&2; exit 1
 fi
 [[ ! -e $HOME/.soulsteads ]]
-plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer")
+plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer" --plan)
 grep -Fxq "Database: $tmp/from-env.sqlite3" <<<"$plan"
 plan=$(WORKBOARD_DB="$tmp/from-env.sqlite3" bash "$installer" --db "$tmp/from-flag.sqlite3")
 grep -Fxq "Database: $tmp/from-flag.sqlite3" <<<"$plan"

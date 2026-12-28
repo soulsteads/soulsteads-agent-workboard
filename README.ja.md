@@ -70,7 +70,7 @@ Workboard は人と AI エージェント向けのセルフホスト型タスク
 **公開済みの CLI を Bash でインストール**します（チェックアウトや sudo は不要）。
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
 [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) と同じ公開済みビルドがインストールされ、データベースの作成やサービスの起動は行われません。必要に応じて表示される PATH の手順に従ってください。[インストールした CLI でボードを開く](docs/operations.md#start-an-installed-release)。
@@ -78,7 +78,7 @@ Workboard は人と AI エージェント向けのセルフホスト型タスク
 **Linux でユーザー単位のサービスを起動**するには、通常の systemd ログインセッションで次の操作を行います。セットアップがインストール済みのビルドを使うように、まずインストーラーが表示する PATH の手順に従ってください。ターミナルを閉じてもボードが動作し続けます。
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 初回セットアップ時に一度だけ表示されるキーを安全な場所に保管します。表示されたローカルアドレスを開き、**Workboard key** でサインインして最初の issue を追加します。ボードを失うことなく[サービスを停止または再起動](docs/operations.md#systemd-service-installation)できます。モデル、別個のデータベースサーバー、他の Soulsteads サービスは不要です。
@@ -86,7 +86,7 @@ Workboard は人と AI エージェント向けのセルフホスト型タスク
 **代わりにフォアグラウンドで実行：** Linux x86-64 では以下のショートカットがインストール済みの CLI を使用するか、互換性のあるリリースをダウンロードします。対応プラットフォーム上では[インストール済み CLI を直接起動](docs/operations.md#start-an-installed-release)することもできます。
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
 ```
 
 Workboard を使っている間は、そのターミナルを開いておきます。Ctrl+C で停止します。データベースとキーはそのまま保持され、同じコマンドでボードを再び開けます。

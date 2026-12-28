@@ -70,7 +70,7 @@ Buka issue yang telah selesai untuk melihat apa yang dikirimkan agen pekerja dan
 **Pasang CLI yang diterbitkan** menggunakan Bash (tanpa checkout atau sudo):
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
 Perintah ini memasang build terbitan yang sama dengan [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), tanpa membuat basis data atau memulai layanan. Ikuti petunjuk PATH yang dicetak jika diperlukan. [Buka papan Anda dengan CLI yang terpasang](docs/operations.md#start-an-installed-release).
@@ -78,7 +78,7 @@ Perintah ini memasang build terbitan yang sama dengan [Homebrew](https://github.
 **Mulai layanan per pengguna di Linux** dari sesi login systemd biasa Anda. Ikuti terlebih dahulu petunjuk PATH yang dicetak oleh pemasang agar penyiapan menggunakan build terpasang. Dengan demikian, papan tetap berjalan saat terminal ditutup:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 Simpan secara privat kunci yang hanya ditampilkan sekali saat penyiapan awal. Buka alamat lokal yang dicetak, masuk dengan **Workboard key**, lalu tambahkan issue pertama Anda. [Hentikan atau mulai ulang layanan](docs/operations.md#systemd-service-installation) tanpa kehilangan papan Anda. Tidak perlu model, server basis data terpisah, atau layanan Soulsteads lain.
@@ -86,7 +86,7 @@ Simpan secara privat kunci yang hanya ditampilkan sekali saat penyiapan awal. Bu
 **Jalankan di latar depan sebagai gantinya:** di Linux x86-64, pintasan di bawah menggunakan CLI yang terpasang atau mengunduh rilis yang kompatibel. Anda juga dapat [langsung memulai CLI terpasang](docs/operations.md#start-an-installed-release) pada platform yang didukung.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
 ```
 
 Biarkan terminal tetap terbuka selama menggunakan Workboard. Tekan Ctrl+C untuk berhenti; basis data dan kunci tetap tersimpan, dan perintah yang sama akan membuka papan Anda kembali.

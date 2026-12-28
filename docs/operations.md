@@ -600,7 +600,7 @@ On Linux x86-64, this shortcut also downloads a compatible release if a
 supported executable is not installed:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 The installer verifies that the Workboard process owns its localhost
@@ -610,7 +610,7 @@ database or replacing an existing service. Free the selected port and rerun
 the same command to keep your board and key.
 
 Use `bash install.sh --start --port 8188` to try another loopback port.
-Run `bash install.sh --port 8188` to preview the plan. For a new user
+Run `bash install.sh --plan --port 8188` to preview the plan. For a new user
 service, use `bash install.sh --install-service --port 8188` with a local
 build that lists `--port` in `soulsteads-workboard service install --help`.
 The installer checks the selected listener before enabling the service.
@@ -632,8 +632,8 @@ The downloaded release requires
 Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
 is already installed, the script can use it instead.
 
-From a checkout, run `bash install.sh` with either option,
-or without an option to see the plan without changing anything. To review
+From a checkout, run `bash install.sh` to install the published CLI, or use
+`bash install.sh --plan` to see the setup plan without changing anything. To review
 before running, download `install.sh` from a specific commit you trust, read
 it locally, then run it with your chosen option.
 

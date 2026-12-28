@@ -70,7 +70,7 @@ Workboard — самостоятельно размещаемая доска з�
 **Установите опубликованную CLI** через Bash (без checkout или sudo):
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
 Команда устанавливает ту же опубликованную сборку, что и [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), не создавая базу данных и не запуская службу. При необходимости выполните указания для PATH, выведенные в терминале. [Откройте доску с помощью установленной CLI](docs/operations.md#start-an-installed-release).
@@ -78,7 +78,7 @@ Workboard — самостоятельно размещаемая доска з�
 **Запустите пользовательскую службу в Linux** из обычного сеанса входа systemd. Сначала следуйте указаниям для PATH, которые выводит установщик, чтобы настройка использовала установленную сборку. Так доска продолжит работать после закрытия терминала:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 Сохраните в приватном месте ключ, который показывается только один раз при первоначальной настройке. Откройте указанный локальный адрес, войдите с **Workboard key** и добавьте первое issue. [Останавливайте или перезапускайте службу](docs/operations.md#systemd-service-installation) без потери доски. Модель, отдельный сервер базы данных и другие сервисы Soulsteads не требуются.
@@ -86,7 +86,7 @@ Workboard — самостоятельно размещаемая доска з�
 **Альтернативно запустите в foreground-режиме:** в Linux x86-64 приведённая команда использует установленную CLI или загружает совместимый выпуск. На поддерживаемых платформах также можно [запустить установленную CLI напрямую](docs/operations.md#start-an-installed-release).
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
 ```
 
 Оставьте этот терминал открытым, пока пользуетесь Workboard. Нажмите Ctrl+C для остановки; база данных и ключ сохранятся, а та же команда снова откроет доску.

@@ -70,7 +70,7 @@ Workboard ist ein selbst gehostetes Aufgabenboard für Menschen und KI-Agenten. 
 **Installiere die veröffentlichte CLI** mit Bash (ohne Checkout oder sudo):
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
 Damit installierst du denselben veröffentlichten Build wie über [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), ohne eine Datenbank anzulegen oder einen Dienst zu starten. Befolge bei Bedarf die ausgegebenen PATH-Anweisungen. [Öffne dein Board mit der installierten CLI](docs/operations.md#start-an-installed-release).
@@ -78,7 +78,7 @@ Damit installierst du denselben veröffentlichten Build wie über [Homebrew](htt
 **Starte unter Linux einen Benutzerdienst** aus deiner normalen systemd-Anmeldesitzung. Befolge zuerst die PATH-Anweisungen des Installers, damit die Einrichtung deinen installierten Build verwendet. So läuft dein Board auch dann weiter, wenn du das Terminal schließt:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 Bewahre bei der Ersteinrichtung den einmalig ausgegebenen Schlüssel privat auf. Öffne die ausgegebene lokale Adresse, melde dich mit **Workboard key** an und füge dein erstes Issue hinzu. [Stoppe oder starte den Dienst neu](docs/operations.md#systemd-service-installation), ohne dein Board zu verlieren. Es ist weder ein Modell noch ein separater Datenbankserver oder ein anderer Soulsteads-Dienst erforderlich.
@@ -86,7 +86,7 @@ Bewahre bei der Ersteinrichtung den einmalig ausgegebenen Schlüssel privat auf.
 **Alternativ im Vordergrund ausführen:** Unter Linux x86-64 verwendet der folgende Kurzbefehl eine installierte CLI oder lädt ein kompatibles Release herunter. Auf unterstützten Plattformen kannst du auch [deine installierte CLI direkt starten](docs/operations.md#start-an-installed-release).
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
 ```
 
 Lass das Terminal geöffnet, während du Workboard nutzt. Drücke Ctrl+C zum Beenden; Datenbank und Schlüssel bleiben erhalten, und mit demselben Befehl öffnest du dein Board erneut.

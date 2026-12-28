@@ -10,6 +10,37 @@ import time
 import urllib.error
 import urllib.request
 
+# Qualify both documented shell entrypoints as authentic stdin payloads.
+# An incomplete compound command must not create a database, install files,
+# or register a service. A complete dry run and plan remain write-free.
+root = Path(__file__).resolve().parents[1]
+with tempfile.TemporaryDirectory(prefix="workboard-installer-stream-") as scratch:
+    home = Path(scratch).resolve()
+    env = dict(os.environ, HOME=str(home), TMPDIR=str(home))
+    env.pop("SOULSTEADS_BIN_DIR", None)
+    env.pop("WORKBOARD_DB", None)
+    for script, args, expected in (
+        (root / "install.sh", ["--dry-run"], "v0.5.0"),
+        (root / "install.sh", ["--plan"], "No files changed."),
+    ):
+        source = script.read_bytes()
+        assert source.endswith(b"\n}\n")
+        for execution_args in ([], args):
+            for cut in (len(source) // 2, len(source) - 2):
+                truncated = subprocess.run(["bash", "-s", "--", *execution_args], input=source[:cut],
+                                           env=env, cwd=home, capture_output=True, timeout=10)
+                assert truncated.returncode != 0, truncated.stderr
+                assert not list(home.iterdir()), "Incomplete installer wrote files"
+        complete = subprocess.run(["bash", "-s", "--", *args], input=source,
+                                  env=env, cwd=home, capture_output=True, timeout=10)
+        assert complete.returncode == 0 and expected.encode() in complete.stdout, complete.stderr
+        assert not list(home.iterdir()), "Installer dry run or plan wrote files"
+    incompatible = subprocess.run(["bash", "-s", "--", "--plan", "--start"], input=source,
+                                  env=env, cwd=home, capture_output=True, timeout=10)
+    assert incompatible.returncode != 0 and b"Choose just one setup mode" in incompatible.stderr
+    assert not list(home.iterdir()), "Conflicting setup modes wrote files"
+    print("Root installer refuses incomplete bodies and conflicting explicit modes without writes.")
+
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory(prefix="workboard-first-run-") as scratch:
     db = str(Path(scratch) / "board.sqlite3")

@@ -70,7 +70,7 @@ Abra uma issue concluída para ver o que foi enviado pelo agente responsável e 
 **Instale a CLI publicada** com Bash (sem clonar o repositório ou usar sudo):
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/scripts/install-release.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
 Isso instala o mesmo build publicado que o [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), sem criar um banco de dados nem iniciar um serviço. Siga as instruções de PATH exibidas, se necessário. [Abra seu quadro usando a CLI instalada](docs/operations.md#start-an-installed-release).
@@ -78,7 +78,7 @@ Isso instala o mesmo build publicado que o [Homebrew](https://github.com/soulste
 **Inicie um serviço por usuário no Linux** a partir de sua sessão normal de login com systemd. Siga primeiro as instruções de PATH exibidas pelo instalador, para que a configuração use o build instalado. Isso mantém seu quadro funcionando ao fechar o terminal:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 Guarde em um local privado a chave exibida apenas uma vez durante a configuração inicial. Abra o endereço local exibido, entre com **Workboard key** e adicione sua primeira issue. [Pare ou reinicie o serviço](docs/operations.md#systemd-service-installation) sem perder seu quadro. Não é necessário um modelo, um servidor de banco de dados separado ou outro serviço Soulsteads.
@@ -86,7 +86,7 @@ Guarde em um local privado a chave exibida apenas uma vez durante a configuraç�
 **Prefere executar em primeiro plano?** No Linux x86-64, o atalho abaixo usa uma CLI instalada ou baixa um release compatível. Você também pode [iniciar diretamente a CLI instalada](docs/operations.md#start-an-installed-release) nas plataformas compatíveis.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
 ```
 
 Mantenha esse terminal aberto enquanto usa o Workboard. Pressione Ctrl+C para parar; o banco de dados e a chave permanecem no lugar, e o mesmo comando reabre seu quadro.
