@@ -539,8 +539,16 @@ different service configuration. If you lost a key, see
 
 For a manual install, use the [Workboard releases](https://github.com/soulsteads/soulsteads-agent-workboard/releases)
 and the setup instructions for your version. If there is no prebuilt package
-for your platform, install stable Rust and a C compiler and run
-`cargo install --locked --path .` from the repository.
+for your platform, install stable Rust and a C compiler and run `./build.sh`
+from a trusted source checkout. This builds the normal locked release
+incrementally, reuses Cargo caches, and does not install or start anything.
+With the default target directory, the binary is
+`target/release/soulsteads-workboard`. To copy it to a chosen directory, use
+`./build.sh --install-dir "$HOME/.soulsteads/bin"` (requires Python 3).
+A different existing file is refused rather than overwritten. Use
+`./build.sh --help` for options.
+
+The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541553e01b439a13b464e6fe24d865a) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
 
 ### Start an installed release
 
