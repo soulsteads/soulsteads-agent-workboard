@@ -304,14 +304,22 @@ async fn overview_projects_unresolved_dependency_targets_without_expanding_scope
 }
 
 #[test]
-fn platform_theme_pin_matches_exported_asset() {
+fn platform_pin_matches_all_exported_components() {
     use sha2::{Digest, Sha256};
 
-    let asset = include_bytes!("../web/platform-ui/theme.css");
+    // The review pins ship with the source package. Check them without
+    // executing a script, fetching Platform or requiring a Git checkout.
+    let verifier = include_str!("../scripts/verify-platform.sh");
+    let pinned = |prefix| {
+        verifier
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .expect("missing Platform review pin")
+    };
     let manifest = include_bytes!("../web/platform-ui/components.json");
     assert_eq!(
         format!("{:x}", Sha256::digest(manifest)),
-        "437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f"
+        pinned("MANIFEST_SHA256=")
     );
     let pin: Value = serde_json::from_slice(manifest).unwrap();
     assert_eq!(pin["schema_version"], 1);
@@ -319,16 +327,22 @@ fn platform_theme_pin_matches_exported_asset() {
         pin["repository"],
         "https://github.com/soulsteads/soulsteads-platform"
     );
-    assert_eq!(
-        pin["source_commit"],
-        "ea2e08ec4a86508fa34d7a32b639c0ee8504b59a"
-    );
-    assert_eq!(pin["components"].as_object().unwrap().len(), 1);
+    assert_eq!(pin["source_commit"], pinned("PLATFORM_COMMIT="));
     let theme = &pin["components"]["ui-theme"];
     assert_eq!(theme["source"], "ui/theme.css");
     assert_eq!(theme["file"], "theme.css");
-    assert_eq!(theme["bytes"], asset.len());
-    assert_eq!(theme["sha256"], format!("{:x}", Sha256::digest(asset)));
+    let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/platform-ui");
+    for (name, component) in pin["components"].as_object().unwrap() {
+        let path = bundle.join(component["file"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(bundle.as_path()), "{name}");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(component["bytes"], bytes.len(), "{name}");
+        assert_eq!(
+            component["sha256"],
+            format!("{:x}", Sha256::digest(bytes)),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]

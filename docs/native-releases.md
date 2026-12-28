@@ -47,14 +47,13 @@ scripts/build-deb.sh dist/debian
 The package uses the build host’s library ABI. Prefer a native release asset
 when installing rather than building the package yourself.
 
-## Shared web theme source pin
+## Shared Platform source pin
 
-The browser theme is an Apache-2.0 source bundle from the public
-[Soulsteads Platform exporter](https://github.com/soulsteads/soulsteads-platform/blob/ea2e08ec4a86508fa34d7a32b639c0ee8504b59a/docs/component-distribution.md).
-The fixed `platform/` Git submodule pins reviewed revision
-`ea2e08ec4a86508fa34d7a32b639c0ee8504b59a`, with component `ui-theme` and
-independent manifest SHA-256
-`437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f`.
+Workboard bundles the shared theme, settings, account setup, desktop and
+service code from the Apache-2.0
+[Soulsteads Platform exporter](https://github.com/soulsteads/soulsteads-platform/blob/main/docs/component-distribution.md).
+[The verification script](../scripts/verify-platform.sh) records the reviewed
+`platform/` Git revision, component list and independent manifest SHA-256.
 
 For a trusted **fresh Git checkout**, run `bash scripts/verify-platform.sh`
 before building. It verifies the committed declaration and gitlink, fetches
@@ -64,11 +63,12 @@ reused checkouts or use recursive submodule initialization.
 
 For a maintainer refresh, export from the independently reviewed local
 Platform commit, verify the resulting independent manifest pin, update the
-gitlink, `web/platform-ui/theme.css`, `web/platform-ui/components.json` and
-the checked-in verification pins together, then review the committed result.
+gitlink, generated files in `web/platform-ui/` and the verification script
+together, then review the committed result.
 Ordinary Workboard source packages retain the generated bundle and
 attribution without needing the submodule. The package's
-`cargo test --locked --test web` checks the embedded bytes and source pin.
+`cargo test --locked --test web` verifies the source pin, manifest and
+every exported component's size and checksum without a network connection.
 
 Workboard serves the theme together with its product styles on the existing
 `/styles.css` route. Users do not need a Platform checkout, a separate
