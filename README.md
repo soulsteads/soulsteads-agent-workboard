@@ -64,7 +64,11 @@ Open a finished issue to see what the worker submitted and what an independent r
 
 **Install the released CLI** with Bash (no checkout or sudo):
 
-**Linux compatibility.** The stable v0.5.0 Bash installer was tested on Debian 13 and Arch Linux (x86-64). The Linux archives require glibc 2.39+ (e.g. Ubuntu 24.04+, Debian 13 or current Arch); older glibc and musl-based Alpine are not covered by these binaries. Use Bash, curl, tar and standard checksum tools as a normal user; no DEB or distro package manager is needed. Omarchy is Arch-based; desktop behavior and a real systemd user-service lifecycle were not part of these distro installer checks.
+**Linux compatibility**
+
+- **Tested:** Arch Linux (x86-64), installing stable v0.5.0. Debian 13 passed the installer dry-run; separate v0.6.0 native package tests passed on Ubuntu 24.04.
+- **Requirements:** glibc 2.39 or newer, Bash, curl, tar and checksum tools. No DEB or package manager needed. The prebuilt archive targets glibc, not Alpine’s musl.
+- **Omarchy:** Its Arch base should work with these requirements; desktop and systemd service behavior have not been directly tested.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
