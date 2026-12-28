@@ -636,10 +636,10 @@ fn install_service(
         return Ok(());
     }
     if !system {
-        fs::create_dir_all(
+        user_service::prepare_directory(
             target
                 .parent()
-                .expect("a systemd unit target always has a parent"),
+                .expect("a service definition always has a parent"),
         )
         .map_err(io_error)?;
     }

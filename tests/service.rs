@@ -178,7 +178,7 @@ fn service_install_writes_a_new_user_unit_without_touching_the_database() {
 fn service_install_bounds_unit_mode_and_honors_restrictive_umask() {
     use std::os::unix::fs::MetadataExt;
 
-    for (mask, expected_mode) in [("0000", 0o644), ("0077", 0o600)] {
+    for (mask, expected_mode) in [("0000", 0o644), ("0002", 0o644), ("0077", 0o600)] {
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("board.sqlite3");
         // Set the mask in a child only; never alter the parallel test process.
@@ -210,19 +210,45 @@ fn service_install_bounds_unit_mode_and_honors_restrictive_umask() {
         assert!(metadata.is_file());
         assert_eq!(metadata.mode() & 0o777, expected_mode);
         assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+        let parent = std::fs::metadata(unit.parent().unwrap()).unwrap();
+        assert_eq!(parent.mode() & 0o777, 0o700);
         assert!(!database.exists());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn service_install_refuses_an_existing_writable_service_directory_without_changing_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("config/systemd/user");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let database = dir.path().join("workboard.sqlite3");
+    let out = output(
+        &dir,
+        &["--db", database.to_str().unwrap(), "service", "install"],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("service directory"));
+    assert_eq!(
+        std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+        0o775
+    );
+    assert!(std::fs::read_dir(parent).unwrap().next().is_none());
 }
 
 #[cfg(unix)]
 #[test]
 fn service_install_refuses_an_existing_unit_symlink() {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("board.sqlite3");
     let config = dir.path().join("config/systemd/user");
     std::fs::create_dir_all(&config).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
     let sentinel = dir.path().join("sentinel");
     std::fs::write(&sentinel, b"do not replace").unwrap();
     symlink(&sentinel, config.join("soulsteads-workboard.service")).unwrap();
@@ -363,6 +389,7 @@ fn implicit_user_service_checks_default_path_at_install_and_launch() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let suite = dir.path().join(".soulsteads");
     let board = suite.join("workboard");
     let database = board.join("workboard.sqlite3");
