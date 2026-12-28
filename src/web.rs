@@ -304,6 +304,15 @@ fn router_with_access(
             }),
         )
         .route(
+            "/human-binding.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/human-binding.js"),
+                )
+            }),
+        )
+        .route(
             "/styles.css",
             get(|| async {
                 asset(

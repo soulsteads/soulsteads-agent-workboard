@@ -10,6 +10,104 @@ import threading
 from playwright.sync_api import expect, sync_playwright
 
 
+def validate_desktop_binding(browser, origin, admin, viewer, cli):
+    webkit = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 "
+              "(KHTML, like Gecko) Version/60.5 Safari/605.1.15")
+    desktop_agent = webkit + " SoulsteadsDesktop/workboard"
+    profile_key = "workboard-desktop-human-binding"
+    tab_key = "workboard-human-binding"
+
+    def login(page, username, password):
+        form = page.locator("#human-login")
+        form.get_by_label("Username", exact=True).fill(username)
+        for _ in range(3):
+            form.get_by_label("Password", exact=True).fill(password)
+            with page.expect_response(lambda reply: reply.url == origin + "/api/human/login") as attempt:
+                form.get_by_role("button", name="Sign in", exact=True).click()
+            response = attempt.value
+            if response.status != 429:
+                assert response.ok, response.status
+                return
+            page.wait_for_timeout(1000 * int(response.header_value("retry-after")))
+        raise AssertionError("The shared sign-in rate limit did not clear")
+
+    def expect_signed_out(page):
+        link = page.get_by_role("link", name="Sign in with a local account", exact=True)
+        expect(link).to_be_visible()
+        expect(page.get_by_role("button", name="QA-1: Dedicated browser fixture")).to_have_count(0)
+
+    with browser.new_context(user_agent=desktop_agent) as context:
+        first = context.new_page()
+        first.goto(origin + "/human")
+        login(first, "operator", admin)
+        expect(first.get_by_role("heading", name="Local accounts")).to_be_visible()
+        binding = first.evaluate("(key) => sessionStorage.getItem(key)", tab_key)
+        profile = context.storage_state()
+        assert binding and profile["origins"] == [{"origin": origin, "localStorage": [{"name": profile_key, "value": binding}]}]
+        assert len(profile["cookies"]) == 1 and profile["cookies"][0]["httpOnly"]
+        assert profile["cookies"][0]["sameSite"] == "Strict"
+
+    # Recreate the browser context with durable storage only, as after a quit.
+    with browser.new_context(user_agent=desktop_agent, storage_state=profile) as context:
+        stale = context.new_page()
+        stale.add_init_script("window.setInterval = () => 0")
+        stale.route("**/api/human/session", lambda route: route.fulfill(status=503, json={}), times=1)
+        stale.goto(origin)
+        expect(stale.locator("#auth-error")).to_contain_text("Local sign-in is unavailable")
+        assert stale.evaluate("(key) => localStorage.getItem(key)", profile_key) == binding
+        stale.reload()
+        expect(stale.get_by_role("heading", name="Local accounts")).to_be_visible()
+
+        replacement = context.new_page()
+        replacement.goto(origin + "/human")
+        expect(replacement.get_by_role("heading", name="Local accounts")).to_be_visible()
+        replacement.get_by_role("button", name="Sign out", exact=True).click()
+        login(replacement, "reader", viewer)
+        expect(replacement.locator("#observer-mode")).to_have_text("Signed in as reader")
+        viewer_profile = context.storage_state()
+        new_binding = replacement.evaluate("(key) => localStorage.getItem(key)", profile_key)
+        assert new_binding and new_binding != binding
+
+        stale.reload()
+        expect(stale.locator("#human-login")).to_be_visible()
+        stale.reload()
+        expect(stale.locator("#human-login")).to_be_visible()
+        assert stale.evaluate("(key) => localStorage.getItem(key)", profile_key) == new_binding
+
+    for wrong_agent in (webkit, webkit + " SoulsteadsDesktop/Workboard", webkit + " SoulsteadsDesktop/gateway"):
+        with browser.new_context(user_agent=wrong_agent, storage_state=viewer_profile) as context:
+            page = context.new_page()
+            page.goto(origin)
+            expect_signed_out(page)
+            assert page.evaluate("(key) => sessionStorage.getItem(key)", tab_key) is None
+
+    with browser.new_context(user_agent=desktop_agent, storage_state={**viewer_profile, "cookies": []}) as context:
+        page = context.new_page()
+        page.goto(origin)
+        expect_signed_out(page)
+        assert page.evaluate("(key) => localStorage.getItem(key)", profile_key) is None
+
+    with browser.new_context(user_agent=desktop_agent, storage_state=viewer_profile) as context:
+        page = context.new_page()
+        page.goto(origin)
+        expect(page.locator("#observer-mode")).to_have_text("Signed in as reader")
+        page.get_by_role("button", name="Sign out", exact=True).click()
+        expect(page.locator("#human-login")).to_be_visible()
+        assert page.evaluate("(key) => localStorage.getItem(key)", profile_key) is None
+        login(page, "reader", viewer)
+        expect(page.locator("#observer-mode")).to_have_text("Signed in as reader")
+        revoked_profile = context.storage_state()
+
+    cli(["accounts", "--as", "operator", "revoke-sessions", "reader"], admin + "\n")
+    with browser.new_context(user_agent=desktop_agent, storage_state=revoked_profile) as context:
+        page = context.new_page()
+        page.goto(origin)
+        expect_signed_out(page)
+        assert page.evaluate("(key) => localStorage.getItem(key)", profile_key) is None
+
+    print("Workboard desktop account binding restores owner and viewer from a closed profile and honors stale tabs, sign-out, and revocation.")
+
+
 def validate_human_auth(binary, chromium):
     admin = "Synthetic operator phrase"
     viewer = "Synthetic viewer phrase"
@@ -181,6 +279,7 @@ def validate_human_auth(binary, chromium):
                             assert page.evaluate("(binding) => fetch('/api/overview', {credentials:'same-origin', headers:{'X-Workboard-Session-Binding':binding}}).then(r=>r.status)", binding) == 403
                             page.get_by_role("button", name="Sign out").click()
                             expect(page.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
+                    validate_desktop_binding(browser, origin, admin, viewer, cli)
         finally:
             process.terminate()
             try:

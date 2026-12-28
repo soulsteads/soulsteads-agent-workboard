@@ -123,10 +123,10 @@ function notice(message = "", tone = "error") {
   target.className = tone === "success" ? "human-success" : "error-banner";
   target.setAttribute("role", tone === "success" ? "status" : "alert");
 }
-function loginPrompt(message = "", tone = "error") {
+function loginPrompt(message = "", tone = "error", { keepBinding = false } = {}) {
   active = null;
   clearOwnerSettings();
-  sessionStorage.removeItem("workboard-human-binding");
+  if (!keepBinding) workboardHumanBinding.forget();
   $("human-view").hidden = true;
   $("human-rows").replaceChildren();
   $("human-identity").textContent = "";
@@ -299,7 +299,7 @@ async function load(state, append = false) {
 async function restore(initial = false) {
   const previous = active;
   if (busy || (!initial && !previous)) return;
-  const binding = previous?.binding ?? sessionStorage.getItem("workboard-human-binding");
+  const binding = previous?.binding ?? workboardHumanBinding.read();
   if (!binding) return initialPrompt();
   try {
     const response = await request("session", { headers: { "X-Workboard-Session-Binding": binding } });
@@ -311,7 +311,7 @@ async function restore(initial = false) {
     }
     if (!response.ok) throw new Error();
     const { human, binding: confirmed } = await response.json();
-    if (previous !== active || busy || binding !== sessionStorage.getItem("workboard-human-binding")) return;
+    if (previous !== active || busy || binding !== workboardHumanBinding.read()) return;
     if (confirmed !== binding || !human) return loginPrompt("Your sign-in is no longer valid.");
     if (previous) return;
     if (["board_viewer", "board_operator"].includes(human.role)) {
@@ -334,8 +334,8 @@ async function restore(initial = false) {
     if (admin) await Promise.all([load(state), loadOwnerSettings(state)]);
     else await load(state);
   } catch {
-    if (previous === active && !busy && binding === sessionStorage.getItem("workboard-human-binding")) {
-      loginPrompt("Local sign-in is unavailable.");
+    if (previous === active && !busy && binding === workboardHumanBinding.read()) {
+      loginPrompt("Local sign-in is unavailable.", "error", { keepBinding: workboardHumanBinding.desktop });
     }
   }
 }
@@ -353,7 +353,7 @@ form.addEventListener("submit", async (event) => {
     const response = await request("login", {method: "POST", headers: {"Content-Type": "application/json"}, body: data});
     const result = await response.json();
     if (response.ok && typeof result.binding === "string") {
-      sessionStorage.setItem("workboard-human-binding", result.binding);
+      workboardHumanBinding.remember(result.binding);
       signedIn = true;
     } else notice(result.error?.message || "Could not sign in.");
   } catch {

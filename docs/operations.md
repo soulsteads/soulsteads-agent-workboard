@@ -396,6 +396,13 @@ Workboard user service. It uses port 7878 by default. After editing a service's
 web settings file, restart the service to apply the new port. Use
 `soulsteads-workboard app --port PORT` for a separate listener.
 
+A named local account stays signed in after quitting and reopening the Linux
+Workboard app on the same port and desktop profile, until the existing session
+expires or is revoked. The app remembers the nonsecret binding for its direct
+loopback listener and the server still requires the matching HttpOnly cookie.
+Sign out to end the session early. Ordinary browser tabs keep their bindings
+separate and a stale window must sign in again.
+
 Local accounts have exactly one role. They are separate from agents even when
 the names match. Human sessions do not open the agent event stream or administer
 agent keys or webhooks. Only the explicit `board-operator` role can edit board

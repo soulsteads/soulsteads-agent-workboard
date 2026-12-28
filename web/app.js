@@ -628,7 +628,7 @@ function clearIssueDraft() {
   replaceOptions(form.elements.namedItem("sprint"), [], "No sprint");
   syncCreateSprintValidity();
 }
-function authPrompt(message = "") {
+function authPrompt(message = "", { keepHumanBinding = false } = {}) {
   if (writerAuthVersion === authVersion) {
     attentionFilters = attentionFiltersFrom();
     if (view === "attention") {
@@ -669,7 +669,7 @@ function authPrompt(message = "") {
   token = "";
   managerSession = "";
   humanBoardSession = null;
-  sessionStorage.removeItem("workboard-human-binding");
+  if (!keepHumanBinding) workboardHumanBinding.forget();
   syncManagementAccess();
   sessionStorage.removeItem("workboard-key");
   snapshot = null;
@@ -3836,17 +3836,26 @@ document.addEventListener("visibilitychange", () => {
 });
 async function restoreHumanBoardSession() {
   const version = authVersion;
-  const binding = sessionStorage.getItem("workboard-human-binding");
+  const binding = workboardHumanBinding.read();
   if (!binding) return authPrompt();
+  const desktop = workboardHumanBinding.desktop;
   try {
-    const { human } = await api("/api/session", "", null, binding);
+    const { human, binding: confirmed } = await api(desktop ? "/api/human/session" : "/api/session", "", null, binding);
     if (version !== authVersion) return;
+    if (desktop && confirmed !== binding) return authPrompt("Your local account session is no longer valid.");
     if (["board_viewer", "board_operator"].includes(human?.role)) {
       humanBoardSession = { ...human, binding };
       return refresh();
     }
-  } catch {
-    // Not signed in as a board viewer; leave other credentials untouched.
+    if (desktop && ["account_admin", "activity_reader"].includes(human?.role)) {
+      location.replace(`/human${boardBookmark.fragment(boardLocationParams())}`);
+      return;
+    }
+  } catch (error) {
+    if (version !== authVersion) return;
+    if (desktop && !error.unauthorized) {
+      return authPrompt("Local sign-in is unavailable. Reload to try again.", { keepHumanBinding: true });
+    }
   }
   if (version === authVersion) authPrompt();
 }
@@ -3867,7 +3876,7 @@ async function connectDashboard() {
           if (identity.role === "board_viewer") {
             token = managerSession = session;
             sessionStorage.removeItem("workboard-key");
-            sessionStorage.removeItem("workboard-human-binding");
+            workboardHumanBinding.clearTab();
             applyIdentity(identity, version);
             return refresh();
           }
