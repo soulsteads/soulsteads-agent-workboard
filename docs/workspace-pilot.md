@@ -13,6 +13,7 @@ On a supported Unix host with the repository and Rust installed:
 
 ```sh
 cargo test --locked --features workspace-preview --lib workspace_preview
+cargo test --locked --features workspace-preview --test workspace_preview_http
 cargo clippy --locked --all-targets --features workspace-preview -- -D warnings
 ```
 
@@ -128,6 +129,35 @@ workspace-specific project authorization, independently linked human/agent
 identities, and real scoped transport remain unimplemented. Distinct pilot
 principals do not prove independent human operators. A lost lease object
 requires expiry or explicit future recovery; it is not silently reconstituted.
+
+## Follow the test-only HTTP user flow
+
+The integration fixture `tests/workspace_preview_http.rs` uses real Axum
+routing, HTTP headers, method/path and JSON extraction, and the isolated
+version 3 SQLite repository. Requests go through the router in-process;
+there is no listening socket, installed UI, production web route, or real
+account. It uses the Workboard convention of separate human cookie sessions
+and agent bearer access; fixture credential issuance and sign-in are **not**
+the production authentication contract.
+
+| Fixture action | Expected result |
+| --- | --- |
+| Sign in as Alice, Bob, Agent A and Agent B | Independent server-created sessions, no impersonation by supplying an opaque principal ID. Human cookie vs agent bearer transport is enforced. |
+| List/select two same-named workspaces | Only the selected principal's memberships are visible; cross-workspace selection fails. |
+| Create and list the same project/key in each workspace | Both succeed independently. Cross-workspace direct issue/history/claim access is denied; an asserted actor field is rejected. |
+| Claim, renew, submit evidence, inspect it and independently approve | Agent A gets the private server-held claim; renewal advances its revision and an old request cannot submit. The worker cannot approve. Bob may inspect when shared as viewer but can only approve with a fresh member scope and exact submission revision. |
+| Revoke and re-grant Bob after selecting a workspace | The old selected session cannot list, reselect or approve, even after re-grant. Fresh sign-in and explicit workspace selection are required. |
+| Revoke and re-grant a worker with a held claim | The stale session cannot submit. A fresh session cannot use the old server-held claim; it must explicitly acquire a new generation at the current revision. |
+| Sign out | The removed fixture session no longer admits requests. |
+
+The fixture rejects a cookie mutation from a different origin and never
+returns a claim generation in issue or claim responses. Workspace scope and
+held claim objects are server-local; requests do not supply actor identity
+or construct a scope. This is intentionally a narrow contract test, not a
+production CSRF/session mechanism, registration/login lifecycle, network,
+browser, accessibility or UI-layout test. Real product integration must
+qualify those controls, and bind actual human accounts and agent keys before
+exposing any team-mode route.
 
 ## Work still required before a user-facing mode
 

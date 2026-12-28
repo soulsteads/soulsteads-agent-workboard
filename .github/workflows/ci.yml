@@ -34,6 +34,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets --features workspace-preview -- -D warnings
           cargo test --locked --features workspace-preview --lib workspace_preview
+          cargo test --locked --features workspace-preview --test workspace_preview_http
       - run: cargo build --locked --release
       - run: bash scripts/validate_install_readiness.sh target/release/soulsteads-workboard
       - run: uv run --locked scripts/validate_mcp.py target/release/soulsteads-workboard
