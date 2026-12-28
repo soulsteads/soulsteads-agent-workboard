@@ -228,3 +228,39 @@ fn direct_previews_preserve_linuxbrew_reattachment_and_literal_database_argument
     assert_eq!(fs::read_to_string(home.join(UNIT)).unwrap(), original);
     assert!(!home.join(ROOT).exists());
 }
+
+#[test]
+fn private_service_status_explains_missing_verification_material() {
+    use sha2::{Digest, Sha256};
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let dir = fixture();
+    let home = &dir.path().join("home");
+    let (unit, copy) = preview(home);
+    assert!(run(home, INSTALL).status.success());
+    let archive = copy.with_file_name(format!("{:x}.service", Sha256::digest(unit.as_bytes())));
+    let check_error = |reason: &str| {
+        let result = run(home, &["service", "status", "--json"]);
+        assert!(!result.status.success());
+        let response: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let message = response["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with(reason), "{message}");
+        assert!(!message.contains(home.to_str().unwrap()));
+        assert!(!message.contains("8412"));
+    };
+    let unmatched = "The private service unit has no matching archive.";
+    fs::write(home.join(UNIT), unit.replace("8411", "8412")).unwrap();
+    check_error(unmatched);
+    fs::write(home.join(UNIT), unit).unwrap();
+    for (path, reason) in [
+        (archive, unmatched),
+        (copy, "The private service executable is missing."),
+    ] {
+        let saved = dir.path().join("saved");
+        fs::rename(&path, &saved).unwrap();
+        check_error(reason);
+        fs::rename(saved, path).unwrap();
+    }
+}

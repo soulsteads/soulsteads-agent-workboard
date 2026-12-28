@@ -49,9 +49,9 @@
       "source": "crates/platform-web-security/src/loopback_cookie.rs"
     },
     "rust-private-service": {
-      "bytes": 10339,
+      "bytes": 11112,
       "file": "private_service.rs",
-      "sha256": "75cc51cb5f9f24c673a09538646215fbd7a50f54ab314a1682cbfc47ad4e3951",
+      "sha256": "48b501a5b9c2aec045657da17f421232937eef1fad90ed2ef6668e7bf3219f9a",
       "source": "crates/platform-service/src/private_service.rs"
     },
     "rust-product-app": {
@@ -129,5 +129,5 @@
   },
   "repository": "https://github.com/soulsteads/soulsteads-platform",
   "schema_version": 1,
-  "source_commit": "d5090c7cf9cbea907939553af2f1ae9a353a8327"
+  "source_commit": "97401055e9d67fb5f1f304e7b2b3f0b4ff388663"
 }

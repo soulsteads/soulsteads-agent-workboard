@@ -130,6 +130,15 @@ fn literal(path: &Path) -> io::Result<String> {
     systemd_argument(path.to_str().ok_or_else(conflict)?).map_err(|_| conflict())
 }
 
+// An existing unit whose referenced files are gone needs repair. A missing
+// archive can also mean the installed unit was edited after publication.
+fn required<T>(result: io::Result<T>, message: &'static str) -> io::Result<T> {
+    result.map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::new(error.kind(), message),
+        _ => error,
+    })
+}
+
 /// The installer and controller agree on the literal form of ExecStart.
 /// No path from a definition is passed through to systemd or executed.
 fn select(product: &str, target: &Path, unit: &str) -> io::Result<PathBuf> {
@@ -163,10 +172,16 @@ fn select(product: &str, target: &Path, unit: &str) -> io::Result<PathBuf> {
     let bytes = unit.as_bytes();
     selected::validate(&format!("{product}.service"), target, &exe, unit)?;
     directories(target.parent().ok_or_else(conflict)?, false, false)?;
-    directories(&directory, true, false)?;
-    if read_unit(&archive(&directory, bytes), Some(0o600))? != bytes
-        || digest(owned(&exe, Some(0o700))?)? != hash
-    {
+    const MISSING_EXE: &str =
+        "The private service executable is missing. Restore the verified service copy before retrying.";
+    const MISSING_UNIT: &str =
+        "The private service unit has no matching archive. Check for edits or restore the original unit and archive.";
+    required(directories(&directory, true, false), MISSING_EXE)?;
+    let record = required(
+        read_unit(&archive(&directory, bytes), Some(0o600)),
+        MISSING_UNIT,
+    )?;
+    if record != bytes || digest(required(owned(&exe, Some(0o700)), MISSING_EXE)?)? != hash {
         return Err(conflict());
     }
     Ok(exe)
