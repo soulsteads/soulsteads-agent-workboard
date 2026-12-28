@@ -386,7 +386,7 @@ async fn authenticate_board(
 ) -> Response {
     if let Some(human) = human
         && !request.headers().contains_key(header::AUTHORIZATION)
-        && human::has_cookie(request.headers())
+        && human.has_cookie(request.headers())
     {
         match human::authorize_board(human, &request).await {
             Ok((identity, operator)) => {

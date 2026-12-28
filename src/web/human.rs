@@ -20,12 +20,16 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     io,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
+
+#[path = "../../web/platform-ui/loopback_cookie.rs"]
+mod loopback_cookie;
 
 const COOKIE: &str = "__Host-workboard-human";
 const BINDING: HeaderName = HeaderName::from_static("x-workboard-session-binding");
@@ -116,6 +120,24 @@ impl Human {
             }
     }
 
+    fn cookie_name(&self, headers: &HeaderMap) -> Cow<'static, str> {
+        loopback_cookie::for_request(
+            "workboard",
+            &self.0.origin,
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes())),
+        )
+        .map_or(Cow::Borrowed(COOKIE), Cow::Owned)
+    }
+
+    pub(super) fn has_cookie(&self, headers: &HeaderMap) -> bool {
+        browser_token(headers, &self.cookie_name(headers))
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
     fn admit_login(&self) -> bool {
         let Ok(mut rate) = self.0.rate.lock() else {
             return false;
@@ -166,7 +188,7 @@ fn single(headers: &HeaderMap, key: HeaderName) -> Result<Option<&str>, ()> {
     }
     Ok(first)
 }
-fn browser_token(headers: &HeaderMap) -> Result<Option<&str>, ()> {
+fn browser_token<'a>(headers: &'a HeaderMap, cookie: &str) -> Result<Option<&'a str>, ()> {
     let mut token = None;
     let mut size = 0;
     for header in headers.get_all(header::COOKIE) {
@@ -176,7 +198,7 @@ fn browser_token(headers: &HeaderMap) -> Result<Option<&str>, ()> {
         }
         for pair in header.to_str().map_err(|_| ())?.split(';') {
             if let Some((name, value)) = pair.trim().split_once('=')
-                && name == COOKIE
+                && name == cookie
             {
                 if token.is_some() || value.len() != 43 {
                     return Err(());
@@ -228,9 +250,9 @@ fn throttled() -> Response {
         .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     response
 }
-fn with_cookie(mut response: Response, token: &str, age: i64) -> Response {
-    let value =
-        format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}");
+fn with_cookie(mut response: Response, name: &str, token: &str, age: i64) -> Response {
+    let secure = if name == COOKIE { "; Secure" } else { "" };
+    let value = format!("{name}={token}; Path=/{secure}; HttpOnly; SameSite=Strict; Max-Age={age}");
     let mut value = HeaderValue::from_str(&value).expect("cookie is ASCII");
     value.set_sensitive(true);
     response.headers_mut().insert(header::SET_COOKIE, value);
@@ -544,7 +566,8 @@ async fn login(
     if !human.admit_login() {
         return throttled();
     }
-    let previous = match browser_token(&headers) {
+    let cookie = human.cookie_name(&headers);
+    let previous = match browser_token(&headers, &cookie) {
         Ok(token) => token.map(str::to_owned),
         Err(()) => return error(StatusCode::BAD_REQUEST, "Invalid session cookie"),
     };
@@ -561,6 +584,7 @@ async fn login(
     {
         Ok(Ok(token)) => with_cookie(
             Json(json!({"binding":binding(&token)})).into_response(),
+            &cookie,
             &token,
             accounts::TTL,
         ),
@@ -578,7 +602,7 @@ async fn logout(
     let Some(human) = human else {
         return unavailable();
     };
-    let token = match browser_token(&headers) {
+    let token = match browser_token(&headers, &human.cookie_name(&headers)) {
         Ok(Some(token)) => token,
         Ok(None) => return unauthorized(),
         Err(()) => return error(StatusCode::BAD_REQUEST, "Invalid session cookie"),
@@ -750,7 +774,7 @@ fn read_token(human: &Human, request: &Request) -> Result<String, Denied> {
     if request.headers().contains_key(header::AUTHORIZATION) || !human.same_site(request, false) {
         return Err(Denied::Forbidden);
     }
-    browser_token(request.headers())
+    browser_token(request.headers(), &human.cookie_name(request.headers()))
         .ok()
         .flatten()
         .map(str::to_owned)
@@ -789,9 +813,6 @@ async fn admit_operator(
         Ok(_) => forbidden(),
         Err(denied) => denied.into_response(),
     }
-}
-pub(super) fn has_cookie(headers: &HeaderMap) -> bool {
-    browser_token(headers).ok().flatten().is_some()
 }
 async fn require_activity(
     Extension(human): Extension<Option<Human>>,

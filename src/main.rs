@@ -1,4 +1,6 @@
 mod account_cli;
+#[path = "../web/platform-ui/product_app.rs"]
+mod product_app;
 
 use agent_workboard::{Command, Store, accounts::Accounts, mcp, web};
 use clap::{Parser, Subcommand};
@@ -87,6 +89,14 @@ enum Mode {
         /// Development only: accept human sign-in on plain HTTP loopback.
         #[arg(long)]
         human_dev_allow_http_loopback: bool,
+    },
+    /// Open the independently installed Workboard desktop app.
+    App {
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
+        port: Option<u16>,
+        /// Open a fresh installation's private enrollment launcher.
+        #[arg(long)]
+        open_setup: Option<PathBuf>,
     },
     /// Manage local human accounts; passwords are read only from piped stdin.
     Accounts(account_cli::Args),
@@ -683,6 +693,9 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         println!("{}", mcp::command_schema());
         return Ok(());
     }
+    if let Mode::App { port, open_setup } = args.mode {
+        return product_app::launch("workboard", port, open_setup.as_deref()).map_err(io_error);
+    }
     if let Mode::Service {
         command: ServiceCommand::Install(options),
     } = args.mode
@@ -883,6 +896,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         Mode::Schema
         | Mode::Setup { .. }
         | Mode::Service { .. }
+        | Mode::App { .. }
         | Mode::Accounts(_)
         | Mode::Settings(_) => unreachable!(),
     }

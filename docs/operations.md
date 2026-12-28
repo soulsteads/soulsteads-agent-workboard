@@ -368,6 +368,11 @@ and view the account roster. Save the Workboard key printed by setup for
 issue-board and agent access. Existing boards, managed launches, and scripted
 `setup` retain their current setup paths.
 
+With the Linux Workboard desktop app installed, use `soulsteads-workboard app`
+to open the running board. Pass `--port` if your service uses a different port.
+To complete fresh owner setup in that app, add `--open-setup` with the absolute
+path printed by the setup command.
+
 Local accounts have exactly one role. They are separate from agents even when
 the names match. Human sessions do not open the agent event stream or administer
 agent keys or webhooks. Only the explicit `board-operator` role can edit board
