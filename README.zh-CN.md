@@ -73,7 +73,7 @@ Workboard 是面向人员和 AI 智能体的自托管任务看板。智能体可
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-此命令安装与 [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md) 相同的已发布构建，不创建数据库，也不启动服务。如果需要，请按输出的 PATH 说明操作。[使用已安装的 CLI 打开看板](docs/operations.md#start-an-installed-release)。
+此命令安装最新发布的稳定版 CLI，不创建数据库，也不启动服务。如果需要，请按输出的 PATH 说明操作。[使用已安装的 CLI 打开看板](docs/operations.md#start-an-installed-release)。
 
 **在 Linux 上启动用户级服务**，请从正常的 systemd 登录会话中操作。先遵循安装程序输出的 PATH 说明，让设置使用你已经安装的构建。这样关闭终端后，看板仍会继续运行：
 

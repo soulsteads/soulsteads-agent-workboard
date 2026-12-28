@@ -41,3 +41,17 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --component rust-service-systemd \
   --component rust-service-launchd \
   --manifest-sha256 "$MANIFEST_SHA256"
+
+# The developer build bundle retains its own independently reviewed source pin.
+(cd vendor && printf '%s  %s\n' 63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866 soulsteads-build.sha256 | shasum -a 256 -c)
+(cd vendor && shasum -a 256 -c soulsteads-build.sha256)
+
+# Source-only generator: soulsteads-platform 6edede4fd00142fd32e5d8b4e873924d2ae2b02e.
+# Reproduce with tooling/installer/generate_dynamic.py workboard at that revision.
+installer_digest=$(awk '
+    /^# BEGIN PLATFORM GENERATED RELEASE INSTALLER$/{if(++starts!=1) exit 1; active=1;next}
+    /^# END PLATFORM GENERATED RELEASE INSTALLER$/{if(!active||++ends!=1) exit 1; active=0;next}
+    active{print}
+    END{if(starts!=1||ends!=1||active) exit 1}
+' install.sh | shasum -a 256)
+[[ ${installer_digest%% *} == 8825466768b2a358a1c9b9e65689e2245f6137ec042d3c8d3a2fcce7a93b8c6f ]]

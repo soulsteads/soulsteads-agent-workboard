@@ -73,7 +73,7 @@ Buka issue yang telah selesai untuk melihat apa yang dikirimkan agen pekerja dan
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-Perintah ini memasang build terbitan yang sama dengan [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), tanpa membuat basis data atau memulai layanan. Ikuti petunjuk PATH yang dicetak jika diperlukan. [Buka papan Anda dengan CLI yang terpasang](docs/operations.md#start-an-installed-release).
+Perintah ini memasang versi stabil CLI terbaru yang telah dirilis, tanpa membuat basis data atau memulai layanan. Ikuti petunjuk PATH yang dicetak jika diperlukan. [Buka papan Anda dengan CLI yang terpasang](docs/operations.md#start-an-installed-release).
 
 **Mulai layanan per pengguna di Linux** dari sesi login systemd biasa Anda. Ikuti terlebih dahulu petunjuk PATH yang dicetak oleh pemasang agar penyiapan menggunakan build terpasang. Dengan demikian, papan tetap berjalan saat terminal ditutup:
 

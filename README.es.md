@@ -73,7 +73,7 @@ Abre una incidencia terminada para ver lo que presentó el agente y lo que regis
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-Esto instala la misma compilación publicada que [Homebrew](https://github.com/soulsteads/soulsteads/blob/main/docs/HOMEBREW.md), sin crear una base de datos ni iniciar un servicio. Sigue las instrucciones de PATH que se impriman si es necesario. [Abre tu tablero con la CLI instalada](docs/operations.md#start-an-installed-release).
+Esto instala la última versión estable publicada de la CLI, sin crear una base de datos ni iniciar un servicio. Sigue las instrucciones de PATH que se impriman si es necesario. [Abre tu tablero con la CLI instalada](docs/operations.md#start-an-installed-release).
 
 **Inicia un servicio por usuario en Linux** desde tu sesión de inicio de sesión habitual de systemd. Sigue primero las instrucciones de PATH que imprime el instalador para que la configuración use la compilación instalada. Así, el tablero seguirá funcionando cuando cierres el terminal:
 
