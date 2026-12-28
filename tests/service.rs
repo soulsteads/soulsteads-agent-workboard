@@ -470,3 +470,40 @@ fn implicit_user_service_checks_default_path_at_install_and_launch() {
     let explicit = output(&dir, &["--db", database.to_str().unwrap(), "setup"]);
     assert!(explicit.status.success());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn empty_xdg_config_home_uses_the_default_service_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let run = |config: &str, args: &[&str]| {
+        Command::new(binary())
+            .arg("--db")
+            .arg(home.join("board.sqlite3"))
+            .arg("service")
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", config)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+
+    // With no definition, status checks both paths without contacting systemd.
+    if !rustix::process::geteuid().is_root() {
+        let status = run("", &["status", "--json"]);
+        assert!(status.status.success(), "{status:?}");
+        let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(report["installed"], false);
+    }
+    assert!(!run("relative", &["install", "--user"]).status.success());
+    let install = run("", &["install", "--user"]);
+    assert!(install.status.success(), "{install:?}");
+    assert!(
+        home.join(".config/systemd/user/soulsteads-workboard.service")
+            .is_file()
+    );
+    assert!(!dir.path().join("systemd").exists());
+    assert!(!home.join("board.sqlite3").exists());
+}

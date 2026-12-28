@@ -362,7 +362,7 @@ fn systemd_argument(value: &str) -> String {
 }
 
 fn user_unit_directory() -> Result<PathBuf, serde_json::Value> {
-    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         let config = PathBuf::from(config);
         if !config.is_absolute() {
             return Err(invalid("XDG_CONFIG_HOME must be an absolute path"));

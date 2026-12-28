@@ -741,7 +741,7 @@ enrollment to match.
 
 On Linux, the default user service target is
 `$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service` (or
-`$HOME/.config/systemd/user/...` when `XDG_CONFIG_HOME` is unset):
+`$HOME/.config/systemd/user/...` when `XDG_CONFIG_HOME` is unset or empty):
 
 ```sh
 soulsteads-workboard setup
