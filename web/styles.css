@@ -1905,3 +1905,27 @@ body.human-account:has(#human-login:not([hidden]), #human-enrollment:not([hidden
 .human-account .human-login details { margin:.45rem 0 .8rem; font-size:.9rem; }
 .human-account .human-login summary { font-weight:650; cursor:pointer; }
 .human-success { padding:.75rem; border:1px solid #b5d9ca; background:#e8f3ef; border-radius:.5rem; color:#155b4e; font-size:.9rem; }
+
+.human-account #owner-settings {
+  margin-block: 1.5rem;
+  min-width: 0;
+}
+
+.human-account .owner-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem;
+}
+
+.human-account .owner-checkbox input {
+  width: auto;
+  margin-block-start: .25rem;
+}
+
+.human-account #owner-storage {
+  margin-block: .75rem;
+}
+
+.human-account .human-listener {
+  overflow-wrap: anywhere;
+}

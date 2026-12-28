@@ -7,6 +7,8 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="stylesheet" href="/styles.css">
     <script src="/board-bookmark.js" defer></script>
+    <link rel="stylesheet" href="/config-storage.css">
+    <script src="/config-storage.js" defer></script>
     <script src="/human.js" defer></script>
   </head>
   <body class="activity-admin human-account">
@@ -37,6 +39,22 @@
       <section id="human-view" hidden>
         <p id="human-identity"></p>
         <button id="human-logout" type="button" class="management-secondary">Sign out</button>
+        <section id="owner-settings" hidden aria-labelledby="owner-settings-title">
+          <h2 id="owner-settings-title">Board settings</h2>
+          <p id="owner-listener" class="human-listener" hidden></p>
+          <form id="owner-display-form" class="auth-form management-panel" hidden>
+            <h3>Workspace display</h3>
+            <label for="owner-default-view">Default view on a new board tab</label>
+            <select id="owner-default-view">
+              <option value="board">Issue board</option>
+              <option value="attention">Needs attention</option>
+            </select>
+            <label class="owner-checkbox"><input id="owner-mobile-summary" type="checkbox"> Expand the project summary on phones</label>
+            <button type="submit">Save display preferences</button>
+          </form>
+          <p id="owner-settings-status" role="status"></p>
+          <div id="owner-storage" hidden></div>
+        </section>
         <h2 id="human-view-title"></h2>
         <p id="human-view-help"></p>
         <p id="human-status" role="status"></p>

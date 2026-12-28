@@ -80,6 +80,8 @@ enum Mode {
     },
     /// Manage local human accounts; passwords are read only from piped stdin.
     Accounts(account_cli::Args),
+    /// Review and change installation display preferences on the Workboard host.
+    Settings(agent_workboard::settings::Args),
     /// Install a systemd unit for the foreground dashboard server.
     Service {
         #[command(subcommand)]
@@ -625,6 +627,19 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             error
         })?,
     };
+    if let Mode::Settings(settings) = args.mode {
+        if args.api_key.is_some() {
+            return Err(invalid(
+                "Settings require the local Workboard host owner. Unset WORKBOARD_API_KEY and omit --api-key.",
+            ));
+        }
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(io_error)?
+            .block_on(agent_workboard::settings::cli(&database, settings))
+            .map_err(io_error);
+    }
     if private_default {
         if matches!(args.mode, Mode::Setup) && args.api_key.is_some() {
             return setup(&database, args.api_key.as_deref());
@@ -728,7 +743,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
         }
         Mode::Web {
             listen,
-            web_settings: _,
+            web_settings,
             print_listen: _,
             human_origin,
             human_dev_allow_http_loopback,
@@ -742,16 +757,24 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                 .transpose()
                 .map_err(io_error)?;
             runtime
-                .block_on(web::serve_with_accounts(
+                .block_on(web::serve_with_settings(
                     store,
                     listen.unwrap_or(DEFAULT_WEB_LISTEN),
                     human,
                     human_origin,
                     human_dev_allow_http_loopback,
+                    (
+                        agent_workboard::settings::Installation::new(&database).ok(),
+                        web_settings.is_some(),
+                    ),
                 ))
                 .map_err(|e| json!({"code":"io","message":e.to_string()}))?;
         }
-        Mode::Schema | Mode::Setup | Mode::Service { .. } | Mode::Accounts(_) => unreachable!(),
+        Mode::Schema
+        | Mode::Setup
+        | Mode::Service { .. }
+        | Mode::Accounts(_)
+        | Mode::Settings(_) => unreachable!(),
     }
     Ok(())
 }

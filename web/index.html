@@ -249,12 +249,8 @@
     <dialog id="auth-dialog" aria-labelledby="auth-title">
       <form id="auth-form" class="auth-form">
         <div class="eyebrow">SOULSTEADS · AGENT WORKBOARD</div>
-        <h2 id="auth-title">Your agents, in view.</h2>
-        <p>Use an agent API key to edit, a read-only dashboard key to observe, or an activity administrator key to see activity across all projects.</p>
-        <details class="auth-help">
-          <summary>Which key do I use?</summary>
-          <p>First setup displays the owner agent key once. Give each agent its own key; do not share the owner key. Humans can use a named local account when configured. If you lost a key, ask the host administrator to issue a new one.</p>
-        </details>
+        <h2 id="auth-title">Sign in to Workboard</h2>
+        <p>Just set up a board? Paste the Workboard key printed by setup. You can create your first issue after signing in.</p>
         <label for="api-key">Workboard key</label>
         <input
           id="api-key"
@@ -267,10 +263,11 @@
         <button id="connect" type="submit">
           Connect to workboard <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12H20M14 6 20 12 14 18"/></svg></span>
         </button>
-        <small
-          >Agent keys stay in this browser tab. Dashboard and administrator keys are not saved.</small
-        >
         <p id="local-account-option" hidden><a href="/human">Sign in with a local account</a></p>
+        <details class="auth-help">
+          <summary>Other ways to sign in</summary>
+          <p>Agent keys can edit authorized issues. Dashboard keys are read-only. Activity administrator keys open the activity feed. If you lost a key, ask the host administrator to issue a new one.</p>
+        </details>
       </form>
     </dialog>
     <dialog id="issue-dialog" aria-labelledby="detail-title">

@@ -1,5 +1,6 @@
 //! Embedded observer dashboard and authenticated agent HTTP access.
 mod human;
+mod settings;
 
 use crate::accounts::{Accounts, Identity};
 use crate::store::{BoardRead, OperatorSession};
@@ -157,7 +158,12 @@ fn router_with_manager(
         return app;
     };
     let launch_for_request = launch.clone();
-    let read_only = ["/api/session", "/api/overview", "/api/activity"];
+    let read_only = [
+        "/api/session",
+        "/api/overview",
+        "/api/activity",
+        "/api/display-preferences",
+    ];
     // Translate only the allowlisted GET routes after the regular router has
     // selected its dashboard middleware. Agent and admin routes are unchanged.
     app.merge(launch.browser())
@@ -210,6 +216,7 @@ fn router_with_access(
         .route_layer(middleware::from_fn_with_state(db.clone(), authenticate));
     let dashboard_api = Router::new()
         .route("/session", get(session))
+        .route("/display-preferences", get(settings::display))
         .route("/overview", get(overview))
         .route("/activity", get(activity))
         .route("/issues/{key}", get(issue))
@@ -765,6 +772,26 @@ pub async fn serve_with_accounts(
     proxy_origin: Option<String>,
     dev_allow_http_loopback: bool,
 ) -> std::io::Result<()> {
+    serve_with_settings(
+        store,
+        address,
+        accounts,
+        proxy_origin,
+        dev_allow_http_loopback,
+        (None, false),
+    )
+    .await
+}
+
+/// Native entry point, with the database that owns this installation's local display preferences.
+pub async fn serve_with_settings(
+    store: Store,
+    address: SocketAddr,
+    accounts: Option<Accounts>,
+    proxy_origin: Option<String>,
+    dev_allow_http_loopback: bool,
+    local_settings: (Option<crate::settings::Installation>, bool),
+) -> std::io::Result<()> {
     if accounts.is_some() && !address.ip().is_loopback() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -832,6 +859,12 @@ pub async fn serve_with_accounts(
     };
     #[cfg(not(unix))]
     let app = configured_router(db.clone(), hub.clone(), human);
+    let (installation, managed_listener) = local_settings;
+    let app = app.layer(Extension(settings::WebSettings::new(
+        installation,
+        listener.local_addr()?,
+        managed_listener,
+    )));
     let delivery = tokio::spawn(crate::webhooks::run(db, hub.subscribe()));
     let closing = hub;
     let result = axum::serve(listener, app)

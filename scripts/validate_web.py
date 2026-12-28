@@ -1394,8 +1394,8 @@ def validate(binary, screenshots, chromium):
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(origin)
-                expect(page.get_by_role("heading", name="Your agents, in view.")).to_be_visible()
-                expect(page.get_by_text("Which key do I use?", exact=True)).to_be_visible()
+                expect(page.get_by_role("heading", name="Sign in to Workboard")).to_be_visible()
+                expect(page.get_by_text("Other ways to sign in", exact=True)).to_be_visible()
                 page.get_by_label("Workboard key", exact=True).fill("invalid")
                 page.get_by_role("button", name="Connect to workboard").click()
                 expect(page.locator("#auth-error")).to_contain_text("invalid")

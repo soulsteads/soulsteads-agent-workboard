@@ -95,6 +95,7 @@ let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
 let humanBoardSession = null;
 let authVersion = 0;
+let preferencesVersion = -1;
 let selectedProject = params.get("project") || "";
 let projectDisplayVersion = 0;
 let selectedSprint = params.get("sprint") || "";
@@ -304,8 +305,8 @@ function connection(ok, text) {
   $("#connection").textContent = text;
   $("#connection-dot").classList.toggle("offline", !ok);
 }
-async function api(path, key = token, admin = adminSession, binding = humanBoardSession?.binding) {
-  const timeout = AbortSignal.timeout(15000);
+async function api(path, key = token, admin = adminSession, binding = humanBoardSession?.binding, timeoutMs = 15000) {
+  const timeout = AbortSignal.timeout(timeoutMs);
   const route = admin ? `/api/admin${path.slice("/api".length)}` : path;
   const credential = admin ? admin.key : key;
   const response = await fetch(route, {
@@ -948,6 +949,23 @@ function discardUnavailableProject(project) {
   $("#content").replaceChildren(empty("The project is unavailable", "Checking for available work…"));
   updateUrl();
 }
+async function applyDisplayDefaults(version, startUrl) {
+  if (preferencesVersion === version || adminSession) return;
+  preferencesVersion = version;
+  try {
+    const preferences = await api("/api/display-preferences", token, null, humanBoardSession?.binding, 1500);
+    if (version !== authVersion || startUrl !== location.href) return;
+    if (!boardLocationParams().size && preferences.default_view === "attention") {
+      view = "attention";
+      attentionFilters = attentionFiltersFrom();
+    }
+    if (preferences.expand_mobile_summary === true) {
+      $("#board-summary-toggle").setAttribute("aria-expanded", "true");
+    }
+  } catch {
+    // Offline display preferences fall back to the built-in board defaults.
+  }
+}
 async function refresh(initial = null) {
   if ((!token && !adminSession?.ready && !humanBoardSession) || refreshing) return;
   refreshing = true;
@@ -959,7 +977,7 @@ async function refresh(initial = null) {
   const rosterReadback = initial ? null : agentRosterReadback;
   const membershipReadback = initial ? null : membershipReadbacks.get(requestedProject);
   try {
-    await discoverWriter(requestedAuth);
+    await Promise.all([discoverWriter(requestedAuth), applyDisplayDefaults(requestedAuth, location.href)]);
     if (authVersion !== requestedAuth || selectedProject !== requestedProject) return;
     let data = initial;
     let linkedProjectUnavailable = false;

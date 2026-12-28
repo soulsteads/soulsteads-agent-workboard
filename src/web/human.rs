@@ -235,6 +235,7 @@ pub(super) fn routes() -> Router<Database> {
     Router::new()
         .merge(writes)
         .merge(commands)
+        .merge(super::settings::owner_routes())
         .route(
             "/human",
             get(|| async {
@@ -403,7 +404,11 @@ async fn login(
         _ => unavailable(),
     }
 }
-async fn logout(Extension(human): Extension<Option<Human>>, headers: HeaderMap) -> Response {
+async fn logout(
+    Extension(human): Extension<Option<Human>>,
+    storage: Option<Extension<super::settings::WebSettings>>,
+    headers: HeaderMap,
+) -> Response {
     let Some(human) = human else {
         return unavailable();
     };
@@ -416,9 +421,15 @@ async fn logout(Extension(human): Extension<Option<Human>>, headers: HeaderMap) 
         return denied.into_response();
     }
     let token = token.to_owned();
+    let key = binding(&token);
     match tokio::task::spawn_blocking(move || human.0.accounts.logout(&token)).await {
         // A delayed logout response must not clear a newer sign-in's cookie.
-        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(true)) => {
+            if let Some(Extension(storage)) = storage {
+                storage.revoke(&key);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(Ok(false)) => unauthorized(),
         _ => unavailable(),
     }
@@ -436,6 +447,45 @@ impl IntoResponse for Denied {
             Self::Forbidden => forbidden(),
             Self::Unavailable => unavailable(),
         }
+    }
+}
+
+pub(super) struct SettingsOwner {
+    human: Human,
+    token: String,
+}
+
+impl SettingsOwner {
+    pub(super) async fn authorized(&self) -> bool {
+        identify(self.human.clone(), self.token.clone())
+            .await
+            .is_ok_and(|account| account.role == Role::AccountAdmin)
+    }
+
+    pub(super) fn key(&self) -> String {
+        binding(&self.token)
+    }
+}
+
+pub(super) fn settings_owner(
+    human: Option<Human>,
+    request: &Request,
+    write: bool,
+) -> impl Future<Output = Result<SettingsOwner, Denied>> + use<> {
+    let token = human.as_ref().ok_or(Denied::Unavailable).and_then(|human| {
+        if write && !human.same_site(request, true) {
+            return Err(Denied::Forbidden);
+        }
+        bound_token(human, request)
+    });
+    async move {
+        let token = token?;
+        let human = human.ok_or(Denied::Unavailable)?;
+        let account = identify(human.clone(), token.clone()).await?;
+        if account.role != Role::AccountAdmin {
+            return Err(Denied::Forbidden);
+        }
+        Ok(SettingsOwner { human, token })
     }
 }
 

@@ -5,6 +5,108 @@ const logout = $("human-logout");
 const older = $("human-older");
 let active = null;
 let busy = false;
+let settingsStorage = null;
+let settingsSnapshot = null;
+const displayForm = $("owner-display-form");
+
+function clearOwnerSettings() {
+  settingsStorage?.destroy();
+  settingsStorage = null;
+  settingsSnapshot = null;
+  displayForm.reset();
+  displayForm.hidden = true;
+  $("owner-storage").hidden = true;
+  $("owner-listener").hidden = true;
+  $("owner-settings").hidden = true;
+  $("owner-settings-status").textContent = "";
+}
+
+async function settingsRequest(state, suffix, method = "GET", data) {
+  const headers = { "X-Workboard-Session-Binding": state.binding };
+  if (data !== undefined) headers["Content-Type"] = "application/json";
+  const response = await request(`settings${suffix}`, {
+    method, headers, body: data === undefined ? undefined : JSON.stringify(data),
+    signal: AbortSignal.timeout(60000),
+  });
+  if (response.status === 204) return;
+  const body = await response.json();
+  if (!response.ok) {
+    const message = body.error?.message || "Board settings could not be loaded.";
+    throw Object.assign(new Error(message), {publicMessage: message, status: response.status});
+  }
+  return body;
+}
+
+function displaySaved(saved) {
+  settingsSnapshot = saved;
+  $("owner-default-view").value = saved.preferences.default_view;
+  $("owner-mobile-summary").checked = saved.preferences.expand_mobile_summary;
+}
+
+async function loadOwnerSettings(state) {
+  $("owner-settings").hidden = false;
+  try {
+    const {saved, listener, managed_listener: managed} = await settingsRequest(state, "");
+    if (state !== active || busy) return;
+    const listen = $("owner-listener");
+    listen.hidden = false;
+    listen.textContent = managed
+      ? `Running on ${listener}. To change the address, edit the selected web settings file and restart Workboard. Update any proxy or saved links before reconnecting.`
+      : `Running on ${listener}. To change the address, restart Workboard with web --listen. Update any proxy or saved links before reconnecting.`;
+    if (!saved) {
+      $("owner-settings-status").textContent = "Display preferences require a private Workboard database in an owner-only directory (0700).";
+      return;
+    }
+    displaySaved(saved);
+    displayForm.hidden = false;
+    const storage = $("owner-storage");
+    storage.hidden = false;
+    if (!settingsStorage && window.SoulsteadsConfigStorage) {
+      settingsStorage = window.SoulsteadsConfigStorage.mount(storage, {
+        product: "workboard",
+        status: () => settingsRequest(state, "/storage"),
+        preview: (intent) => settingsRequest(state, "/storage/preview", "POST", intent),
+        apply: (ticket) => settingsRequest(state, "/storage/apply", "POST", {ticket}),
+        cancel: (ticket) => settingsRequest(state, "/storage/cancel", "POST", {ticket}),
+        onSaved: () => {
+          $("owner-settings-status").textContent = "Settings saved. Open a new Workboard tab to see the saved defaults.";
+          void loadOwnerSettings(state);
+        },
+        labels: {"dashboard.default_view":"Default workspace view", "dashboard.expand_mobile_summary":"Expand the project summary on phones"},
+      });
+    }
+  } catch (error) {
+    if (state === active) $("owner-settings-status").textContent = error.publicMessage || "Board settings could not be loaded.";
+  }
+}
+
+displayForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const state = active;
+  if (!state || !settingsSnapshot || displayForm.hidden) return;
+  const button = displayForm.querySelector("button");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const saved = await settingsRequest(state, "", "PUT", {
+      revision: settingsSnapshot.revision,
+      preferences: {
+        default_view: $("owner-default-view").value,
+        expand_mobile_summary: $("owner-mobile-summary").checked,
+      },
+    });
+    if (state !== active) return;
+    displaySaved(saved);
+    $("owner-settings-status").textContent = "Display preferences saved. Open a new Workboard tab to see them.";
+    void settingsStorage?.refresh();
+  } catch (error) {
+    if (state !== active) return;
+    if (error.status === 409) await loadOwnerSettings(state);
+    $("owner-settings-status").textContent = error.publicMessage || "Display preferences could not be saved.";
+  } finally {
+    button.disabled = false;
+  }
+});
 
 function notice(message = "", tone = "error") {
   const target = $("human-error");
@@ -15,6 +117,7 @@ function notice(message = "", tone = "error") {
 }
 function loginPrompt(message = "", tone = "error") {
   active = null;
+  clearOwnerSettings();
   sessionStorage.removeItem("workboard-human-binding");
   $("human-view").hidden = true;
   $("human-rows").replaceChildren();
@@ -138,7 +241,9 @@ async function restore(initial = false) {
     $("human-view-help").textContent = admin ? "Provision accounts and change access through the protected local Workboard CLI."
       : "This feed shows event metadata only, not issue content or event payloads.";
     notice();
-    await load(active);
+    const state = active;
+    if (admin) await Promise.all([load(state), loadOwnerSettings(state)]);
+    else await load(state);
   } catch {
     if (previous === active && !busy && binding === sessionStorage.getItem("workboard-human-binding")) {
       loginPrompt("Local sign-in is unavailable.");

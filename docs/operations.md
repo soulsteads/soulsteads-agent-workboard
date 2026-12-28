@@ -502,6 +502,44 @@ are unchanged. Keys still require local administration; account/credential
 changes, direct worker recovery, webhooks, and saved-filter management remain
 outside the browser Operator allowlist.
 
+## Workspace display preferences
+
+Local account administrators can open **Board settings** after signing in through
+**Sign in with a local account**. Choose an opening view for new tabs and
+whether to expand the project summary on phones. Bookmarked views and issue
+links still open where they point. Board operators keep using the same issue and
+planning tools.
+
+Preferences are stored beside the existing board database, in a directory owned
+by the service user with mode 0700. The host owner can inspect and edit those
+same preferences directly. Use `--db PATH` to select a different board.
+
+```bash
+soulsteads-workboard settings show
+soulsteads-workboard settings set --default-view attention --expand-mobile-summary true
+soulsteads-workboard settings storage status
+soulsteads-workboard settings storage sqlite
+```
+
+Use **Settings storage** to keep a reviewed copy on this installation or
+share the two display preferences over verified TLS PostgreSQL. In a terminal,
+run `soulsteads-workboard settings storage postgres` for guided setup. A script
+can supply a private profile with `--profile FILE`. Use `--json` or `--preview`
+to get a review receipt, then repeat with `--confirm REVIEW`. Sign-in credentials,
+grants, projects, issues, and listener settings stay on the original host.
+
+The PostgreSQL role `soulsteads_workboard_settings_owner` owns the
+`soulsteads_workboard_settings` schema in a dedicated TLS database. Give the role
+CONNECT on that database. Revoke public access and use SCRAM with channel
+binding. Use one scope name across the intended Workboard installations.
+Choose **Switch to SQLite** or run `settings storage sqlite` to keep the current
+preferences and disconnect even when the settings database is offline.
+
+Board settings shows the listener currently in use. Change a host's port through
+the selected `web --web-settings` file or the explicit `web --listen` argument
+and restart the service. Review the new address before restarting, and update
+any local proxy and saved links.
+
 ## Quickstart options
 
 The [README quickstart](../README.md#quickstart) installs the published CLI
