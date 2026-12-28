@@ -1789,7 +1789,7 @@ function eventNode(event) {
     ` ${actionNames[event.action] || event.action.replaceAll("_", " ")}`,
   );
   const meta = h("div", { className: "event-meta" });
-  if (event.issue) meta.append(issueLink(event.issue, null, { "data-activity-event": event.id }));
+  if (event.issue) meta.append(issueLink(event.issue, null, { "data-activity-focus": event.id }));
   if (event.data?.state) meta.append(stateBadge(event.data.state));
   meta.append(h("span", {}, `Event #${event.id}`));
   const body =
@@ -1817,8 +1817,8 @@ function mergedEvents() {
 function renderActivity() {
   const content = $("#content");
   const active = document.activeElement;
-  const focusedEvent = content.contains(active) ? active.dataset.activityEvent : null;
-  const bounds = focusedEvent ? active.getBoundingClientRect() : null;
+  const focusedControl = content.contains(active) ? active.dataset.activityFocus : null;
+  const bounds = focusedControl ? active.getBoundingClientRect() : null;
   const wasVisible = bounds && bounds.bottom > 0 && bounds.top < window.innerHeight;
   const events = mergedEvents();
   $("#issue-count").textContent = events.length;
@@ -1838,6 +1838,7 @@ function renderActivity() {
         "button",
         {
           className: "load-more",
+          "data-activity-focus": "earlier",
           disabled: Boolean(activityPageRequest),
           onClick: async (event) => {
             if (activityPageRequest || snapshot?.project !== selectedProject) return;
@@ -1881,8 +1882,8 @@ function renderActivity() {
       ),
     );
   content.replaceChildren(...nodes);
-  if (focusedEvent && document.activeElement === document.body) {
-    const replacement = content.querySelector(`[data-activity-event="${CSS.escape(focusedEvent)}"]`);
+  if (focusedControl && document.activeElement === document.body) {
+    const replacement = content.querySelector(`[data-activity-focus="${CSS.escape(focusedControl)}"]:not(:disabled)`);
     (replacement || $('[data-view="activity"]')).focus({ preventScroll: !wasVisible });
   }
 }

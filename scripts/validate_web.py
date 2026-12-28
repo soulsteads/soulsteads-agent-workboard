@@ -1123,6 +1123,21 @@ def validate_live_project_activity_focus(browser, origin, agent_key, cli):
             expect(page.get_by_text(marker, exact=True)).to_be_visible()
             expect(picker).to_be_focused()
 
+            older = page.get_by_role("button", name="Load earlier activity")
+            issue_button(rows.last).focus()
+            page.keyboard.press("Tab")
+            expect(older).to_be_focused()
+            expect(older).to_be_in_viewport()
+            marker = f"Activity pagination focus update at {width}px"
+            comment(marker)
+            expect(page.get_by_text(marker, exact=True)).to_be_visible()
+            expect(older).to_be_enabled()
+            expect(older).to_be_focused()
+            expect(older).to_be_in_viewport()
+            page.keyboard.press("Enter")
+            expect(page.get_by_text("Activity focus fixture 0", exact=True)).to_be_visible()
+            expect(older).to_have_count(0)
+
 
 def validate_live_create_sprint_choices(browser, origin, agent_key, cli):
     for width, project in ((390, "DRAFTMOBILE"), (1280, "DRAFTDESKTOP")):
