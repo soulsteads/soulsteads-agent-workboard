@@ -3,7 +3,7 @@
 //! on the product router, and deliberately does not pretend to return Issue
 //! or Event where the pilot has no persisted fields.
 use super::*;
-use crate::model::{Command, Evidence, IssueFilter, State};
+use crate::model::{Command, Evidence, IssueFilter, IssueKind, Priority, Project, State};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -30,10 +30,15 @@ pub struct IssueProjection {
     pub revision: i64,
     pub submission_id: Option<String>,
     pub review_approved: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(flatten)]
+    pub fields: Option<ProjectIssueFields>,
 }
 
 fn state(value: WorkState) -> State {
     match value {
+        WorkState::Backlog => State::Backlog,
         WorkState::Ready => State::Ready,
         WorkState::Claimed => State::InProgress,
         // In Workboard, a review records approval; the issue does not
@@ -53,6 +58,8 @@ impl From<WorkItem> for IssueProjection {
             revision: item.revision,
             submission_id: item.submission.map(SubmissionId::as_text),
             review_approved: (item.state == WorkState::Approved).then_some(true),
+            project_id: item.project_id.map(ProjectId::as_text),
+            fields: item.fields,
         }
     }
 }
@@ -125,6 +132,7 @@ impl TryFrom<WorkEvent> for HistoryProjection {
     fn try_from(record: WorkEvent) -> Result<Self> {
         let action = match record.event.as_str() {
             "created" => "issue_created",
+            "ready" => "issue_transitioned",
             "claimed" => "issue_claimed",
             "renewed" => "claim_renewed",
             "submitted" => "evidence_submitted",
@@ -143,8 +151,37 @@ impl TryFrom<WorkEvent> for HistoryProjection {
 /// Internal typed result, deliberately distinct from the complete existing
 /// product response. No generated lease credential, relation or event ID.
 #[derive(Debug, Serialize)]
+pub struct ProjectProjection {
+    pub project_id: String,
+    #[serde(flatten)]
+    pub project: Project,
+}
+
+impl From<ProjectRecord> for ProjectProjection {
+    fn from(record: ProjectRecord) -> Self {
+        Self {
+            project_id: record.id.as_text(),
+            project: record.project,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "projection", rename_all = "snake_case")]
 pub enum CompatibilityResponse {
+    Project {
+        project: ProjectProjection,
+    },
+    Projects {
+        projects: Vec<ProjectProjection>,
+    },
+    Created {
+        issue: IssueProjection,
+    },
+    Transitioned {
+        issue: IssueProjection,
+    },
+
     Issue {
         issue: IssueProjection,
     },
@@ -206,10 +243,12 @@ fn check_filter(filter: &IssueFilter) -> Result<()> {
             "this issue filter, ordering or pagination",
         ));
     }
-    if filter
-        .state
-        .is_some_and(|s| !matches!(s, State::Ready | State::InProgress | State::InReview))
-    {
+    if filter.state.is_some_and(|s| {
+        !matches!(
+            s,
+            State::Backlog | State::Ready | State::InProgress | State::InReview
+        )
+    }) {
         return Err(CompatibilityError::Unsupported("this issue state filter"));
     }
     Ok(())
@@ -235,6 +274,92 @@ impl CompatibilityAdapter {
         // adapter doesn't support. No product-global or unscoped fallback.
         let visible = db.list_work_items(&self.scope)?;
         match command {
+            Command::ProjectCreate {
+                key,
+                name,
+                description,
+            } => {
+                let project = db.create_project(
+                    &self.scope,
+                    Project {
+                        key,
+                        name,
+                        description,
+                    },
+                )?;
+                Ok(CompatibilityResponse::Project {
+                    project: project.into(),
+                })
+            }
+            Command::ProjectList {} => Ok(CompatibilityResponse::Projects {
+                projects: db
+                    .list_projects(&self.scope)?
+                    .into_iter()
+                    .map(ProjectProjection::from)
+                    .collect(),
+            }),
+            Command::IssueCreate {
+                project,
+                kind,
+                title,
+                description,
+                acceptance_criteria,
+                assignee,
+                parent,
+                sprint,
+                labels,
+                estimate,
+                priority,
+                metadata,
+            } => {
+                if assignee.is_some()
+                    || parent.is_some()
+                    || sprint.is_some()
+                    || kind == IssueKind::Subtask
+                {
+                    return Err(CompatibilityError::Unsupported(
+                        "assignee, parent, sprint or subtask reference",
+                    ));
+                }
+                let selected = db.select_project(&self.scope, &project)?;
+                let issue = db.create_project_issue(
+                    &selected,
+                    &title,
+                    ProjectIssueFields {
+                        kind,
+                        description,
+                        acceptance_criteria,
+                        labels,
+                        estimate,
+                        priority: priority.unwrap_or(Priority::Medium),
+                        metadata,
+                    },
+                )?;
+                Ok(CompatibilityResponse::Created {
+                    issue: issue.into(),
+                })
+            }
+            Command::IssueTransition {
+                key,
+                expected_revision,
+                state,
+                lease_token,
+            } => {
+                if state != State::Ready || lease_token.is_some() {
+                    return Err(CompatibilityError::Unsupported(
+                        "this issue transition or legacy lease token",
+                    ));
+                }
+                let row = scoped_item(visible, &key)?;
+                let id = row.project_id.ok_or(CompatibilityError::Unsupported(
+                    "transition of generic fixture item",
+                ))?;
+                let project = db.select_project_id(&self.scope, id)?;
+                let ready = db.ready_project_issue(&project, row.id, expected_revision)?;
+                Ok(CompatibilityResponse::Transitioned {
+                    issue: ready.into(),
+                })
+            }
             Command::IssueGet { key } => Ok(CompatibilityResponse::Issue {
                 issue: scoped_item(visible, &key)?.into(),
             }),
@@ -736,7 +861,7 @@ mod tests {
         unsupported(
             worker_adapter.execute(&mut db, command(json!({"op":"issue_claim","project":"RV"}))),
         );
-        unsupported(owner.execute(
+        unavailable(owner.execute(
             &mut db,
             command(
                 json!({"op":"issue_create","project":"RV","kind":"task","title":"Not supported"}),
