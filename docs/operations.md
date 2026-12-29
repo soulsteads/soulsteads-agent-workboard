@@ -601,13 +601,14 @@ any local proxy and saved links.
 
 ## Quickstart options
 
-The [README quickstart](../README.md#quickstart) installs the published CLI
-and shows how to start a user service from a regular Linux systemd login.
-On Linux x86-64, this shortcut also downloads a compatible release if a
-supported executable is not installed:
+The [README quickstart](../README.md#quickstart) installs the published CLI.
+On a fresh Linux install with a private terminal and systemd user session,
+press Enter to create a local board and start its service. Headless and macOS
+installs print the next command. To install a service later, save the installer
+and run it locally.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
+bash install.sh --install-service
 ```
 
 The installer verifies that the Workboard process owns its localhost

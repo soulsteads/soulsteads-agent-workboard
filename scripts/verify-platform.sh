@@ -57,7 +57,7 @@ installer_digest=$(awk '
 [[ ${installer_digest%% *} == 526bbed64f03e2aa7707bed81ae75b88528919e66b24db6625cdb9abfb704c85 ]]
 
 # Verify the complete product-owned wrapper and opt-in service fragment too.
-printf '%s  %s\n' '908668cd456575c51bf250258f28671e0377fe729483dd042146f8cbf0b9c7e5' 'install.sh' | shasum -a 256 -c -
+printf '%s  %s\n' '6ee29ccc2e83b6b073423539c3778746f38e1d71a891f76f3a2255543ac98d6a' 'install.sh' | shasum -a 256 -c -
 service_digest=$(awk '
     /^# BEGIN exact Platform linux-user-service-upgrade \(09b3be7a\)$/{if(++starts!=1) exit 1; active=1;next}
     /^# END exact Platform linux-user-service-upgrade$/{if(!active||++ends!=1) exit 1; active=0;next}

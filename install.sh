@@ -10,8 +10,8 @@ Usage: bash install.sh [--version vX.Y.Z | --source] [--dry-run]
        bash install.sh [--plan | --start | --install-service] [--db ABSOLUTE_PATH]
                        [--port NUMBER | --web-settings ABSOLUTE_PATH]
 
-Without arguments, install the latest stable published CLI without creating a board
-or starting a service. --version selects a supported exact numeric tag; --source
+Without arguments, install the latest stable published CLI. On a fresh Linux
+install with systemd and a private terminal, offer to start a user service. --version selects a supported exact numeric tag; --source
 builds the official main source locally. --dry-run previews that selection.
 An incomplete explicit prerelease requires jq.
 Use --plan for the local setup plan without writes. With --start, prepare a missing board and run it in the
@@ -523,12 +523,27 @@ workboard_before_replace() {
         printf '%s\n' "$generation" > "$scratch/workboard-running-generation"
     fi
 }
+confirm_service() (
+  local prompt=$1 noninteractive=$2 reply
+  { exec 3<>/dev/tty; } 2>/dev/null || return "$noninteractive"
+  printf '%s [Y/n] ' "$prompt" >&3
+  IFS= read -r reply <&3 || return 1
+  case "$reply" in
+    ''|[yY]|[yY][eE][sS]) return 0 ;;
+    *) return 1 ;;
+  esac
+)
+
 workboard_after_release() {
     local binary=$1 status=$2 scratch=$3 generation help modes setup_help
     local pid arg previous= listen= port= db="$HOME/.soulsteads/workboard/workboard.sqlite3"
     if [[ $status == replaced && -f $scratch/workboard-running-generation ]]; then
         IFS= read -r generation < "$scratch/workboard-running-generation" || return 1
-        platform_restart_upgraded_service soulsteads-workboard.service "$binary" "$generation" || return 1
+        if confirm_service 'Restart the running Workboard user service?' 0; then
+            platform_restart_upgraded_service soulsteads-workboard.service "$binary" "$generation" || return 1
+        else
+            printf '%s\n' 'When ready, restart Workboard: systemctl --user try-restart soulsteads-workboard.service'
+        fi
     elif [[ $status == replaced ]]; then
         printf '%s\n' 'No matching running Linux user service was verified; no service was restarted.'
     fi
@@ -557,8 +572,14 @@ workboard_after_release() {
         fi
         return
     fi
-    # Not an automatic service action. Keep the explicit bootstrap preserving
-    # existing databases and compatibility with older verified builds.
+    if [[ $status == installed && $binary == "$HOME/.soulsteads/bin/soulsteads-workboard" &&
+          ! -e $db && ! -L $db && -z ${WORKBOARD_DB:-} && -z ${CI:-} &&
+          $(uname -s) == Linux ]] && systemctl --user show-environment >/dev/null 2>&1 &&
+        confirm_service 'Install and start the Workboard user service?' 1; then
+        WORKBOARD_BIN="$binary" workboard_bootstrap --install-service </dev/tty >/dev/tty || return 1
+        return
+    fi
+    # Keep explicit bootstrap guidance for custom settings and headless use.
     setup_help=$("$binary" setup --help 2>/dev/null) || setup_help=
     if [[ -e $db || -L $db || -n ${WORKBOARD_DB:-} ]]; then
         # Existing human accounts or custom listener settings may require their
