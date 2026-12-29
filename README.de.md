@@ -73,6 +73,10 @@ Workboard ist ein selbst gehostetes Aufgabenboard für Menschen und KI-Agenten. 
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
+Führe denselben Befehl erneut aus, um die bestehende CLI unter `~/.soulsteads/bin` zu aktualisieren. Die vorhandene Konfiguration bleibt erhalten; ein gestoppter Dienst wird nicht gestartet.
+
+[v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): Unterstützte Builds bieten die private Einrichtung mit Benutzername und Passwort; die Anleitung erklärt den lokalen Terminalpfad für SSH.
+
 Damit installierst du die neueste stabile veröffentlichte CLI, ohne eine Datenbank anzulegen oder einen Dienst zu starten. Befolge bei Bedarf die ausgegebenen PATH-Anweisungen. [Öffne dein Board mit der installierten CLI](docs/operations.md#start-an-installed-release).
 
 **Starte unter Linux einen Benutzerdienst** aus deiner normalen systemd-Anmeldesitzung. Befolge zuerst die PATH-Anweisungen des Installers, damit die Einrichtung deinen installierten Build verwendet. So läuft dein Board auch dann weiter, wenn du das Terminal schließt:

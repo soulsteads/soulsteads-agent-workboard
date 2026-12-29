@@ -76,6 +76,10 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboa
 
 This installs the latest stable published CLI without creating a database or starting a service. Follow the printed PATH instructions if needed. [Open your board with the installed CLI](docs/operations.md#start-an-installed-release).
 
+Rerun the same command to update the CLI in `~/.soulsteads/bin` without creating a new board. Only a matching running Linux user service is restarted; a stopped service stays stopped.
+
+**First-owner sign-in:** v0.6.0 and supporting builds can run the printed `setup --foreground` command to open a private username/password setup page without typing an enrollment code. On SSH, [create the owner in a private host terminal](docs/operations.md#prepare-a-separate-private-account-store) and use the configured human sign-in. The older v0.5.0 stable executable uses its legacy Workboard key instead.
+
 To install an explicitly selected prerelease before all platforms are published, use `--version vX.Y.Z` with `jq` installed. The selected archive must be available and checksum-verified; the default stable installer still requires a complete release.
 
 **Start a per-user service on Linux** from your normal systemd login session. Follow the PATH instructions printed by your installer first, so setup uses your installed build. This keeps your board running when you close the terminal:

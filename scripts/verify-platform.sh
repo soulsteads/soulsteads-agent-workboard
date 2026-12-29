@@ -46,12 +46,22 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
 (cd vendor && printf '%s  %s\n' 63f909549c59d375affb37ab40a3cf3dc72198af565256afda91589af4079866 soulsteads-build.sha256 | shasum -a 256 -c)
 (cd vendor && shasum -a 256 -c soulsteads-build.sha256)
 
-# Source-only generator: soulsteads-platform 147755eab640fb8271acab05cb8f6dd97f81062c.
-# Reproduce with tooling/installer/generate_dynamic.py workboard at that revision.
+# Source-only generator: soulsteads-platform 09b3be7a08c2f7624a92e8a3aad141b46aefbeaf.
+# Reproduce with tooling/installer/generate_dynamic.py workboard --with-release-hooks at that revision.
 installer_digest=$(awk '
     /^# BEGIN PLATFORM GENERATED RELEASE INSTALLER$/{if(++starts!=1) exit 1; active=1;next}
     /^# END PLATFORM GENERATED RELEASE INSTALLER$/{if(!active||++ends!=1) exit 1; active=0;next}
     active{print}
     END{if(starts!=1||ends!=1||active) exit 1}
 ' install.sh | shasum -a 256)
-[[ ${installer_digest%% *} == a3daacab854edcb0c103924928ab70bf8d7d22166aeab0a73abb2af9bc89ce7b ]]
+[[ ${installer_digest%% *} == 526bbed64f03e2aa7707bed81ae75b88528919e66b24db6625cdb9abfb704c85 ]]
+
+# Verify the complete product-owned wrapper and opt-in service fragment too.
+printf '%s  %s\n' '699b11eacdba3a2f9fe8573b1b908c150f1d8e31f818a3cd1d089f0879fb14a1' 'install.sh' | shasum -a 256 -c -
+service_digest=$(awk '
+    /^# BEGIN exact Platform linux-user-service-upgrade \(09b3be7a\)$/{if(++starts!=1) exit 1; active=1;next}
+    /^# END exact Platform linux-user-service-upgrade$/{if(!active||++ends!=1) exit 1; active=0;next}
+    active{print}
+    END{if(starts!=1||ends!=1||active) exit 1}
+' install.sh | shasum -a 256)
+[[ ${service_digest%% *} == 7729c2664efd1891200999d734007ef4c2457c46568c4473cd918643931be46d ]]
