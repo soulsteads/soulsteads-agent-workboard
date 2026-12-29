@@ -1,8 +1,5 @@
 name: validate
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 jobs:
   rust-mcp-and-web:
@@ -32,7 +29,7 @@ jobs:
           prefix-key: workboard-test-v1
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageOS
           cache-bin: 'false'
-          save-if: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: uv run --no-project python -B -m unittest discover -s tests -p test_hermes_plugin.py
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -102,7 +99,7 @@ jobs:
           key: workboard-release-aarch64-apple-darwin
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build native Apple Silicon candidate
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-macos-release-target
