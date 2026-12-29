@@ -1,7 +1,6 @@
 mod account_cli;
 #[cfg(target_os = "linux")]
 mod desktop;
-#[cfg(target_os = "linux")]
 mod desktop_dispatch;
 #[cfg(target_os = "linux")]
 #[rustfmt::skip]
@@ -38,7 +37,8 @@ use std::{
 #[command(
     name = "soulsteads-workboard",
     version,
-    about = "Keep agent work visible and actionable. Issue coordination for agents; JSON on stdout, diagnostics on stderr. See docs/operations.md."
+    about = "Keep agent work visible and actionable. Issue coordination for agents; JSON on stdout, diagnostics on stderr. See docs/operations.md.",
+    after_help = desktop_dispatch::HELP_FOOTER
 )]
 struct Args {
     /// SQLite board state (default: ~/.soulsteads/workboard/workboard.sqlite3;

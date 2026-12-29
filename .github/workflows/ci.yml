@@ -150,7 +150,21 @@ jobs:
           install_output=$(cat install.sh | bash)
           printf '%s\n' "$install_output"
           binary="$HOME/.soulsteads/bin/soulsteads-workboard"
-          grep -Fq "$(printf '%q app' "$binary")" <<<"$install_output"
+          help=$("$binary" --help)
+          if grep -Fxq 'Desktop mode: integrated' <<< "$help"; then
+            grep -Fxq "Native desktop command: $(printf '%q app' "$binary")" <<< "$install_output"
+          elif grep -Fxq 'Desktop mode: headless' <<< "$help"; then
+            grep -Fxq 'Native desktop is not included in this headless build; use the browser.' <<< "$install_output"
+            if grep -Fq "$(printf '%q app' "$binary")" <<< "$install_output"; then exit 1; fi
+          elif grep -Fxq 'Desktop mode: unsupported' <<< "$help" || [[ $(uname -s) != Linux ]]; then
+            grep -Fxq 'Native desktop is not available on this installed platform; use the browser.' <<< "$install_output"
+            if grep -Fq "$(printf '%q app' "$binary")" <<< "$install_output"; then exit 1; fi
+          elif grep -Eq '^[[:space:]]+app[[:space:]]+Open[[:space:]]' <<< "$help"; then
+            grep -Fxq "Desktop command (older separate Linux desktop app required): $(printf '%q app' "$binary")" <<< "$install_output"
+          else
+            grep -Fxq 'Desktop command is not available in this installed build; use the browser.' <<< "$install_output"
+            if grep -Fq "$(printf '%q app' "$binary")" <<< "$install_output"; then exit 1; fi
+          fi
           grep -Fq 'Default browser URL once configured and started: http://127.0.0.1:7878/' <<<"$install_output"
           grep -Fq 'No service was started.' <<<"$install_output"
           test "$("$binary" --version)" = "soulsteads-workboard ${selected#v}"

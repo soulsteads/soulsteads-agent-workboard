@@ -1,5 +1,6 @@
 """Actual installed Workboard GUI and headless CLI in an isolated Linux session."""
 import os
+import secrets
 from pathlib import Path
 import subprocess
 import sys
@@ -34,18 +35,95 @@ def nodes(node):
             yield from nodes(child)
 
 
-def visible(text):
+def process_tree(pid):
+    owned = {pid}
+    pending = [pid]
+    while pending:
+        current = pending.pop()
+        for listing in Path("/proc", str(current), "task").glob("*/children"):
+            try:
+                children = [int(item) for item in listing.read_text().split()]
+            except FileNotFoundError:
+                continue
+            for descendant in children:
+                if descendant not in owned:
+                    owned.add(descendant)
+                    pending.append(descendant)
+    return owned
+
+
+def find(pid, text, roles=None):
+    owned = process_tree(pid)
     desktop = Atspi.get_desktop(0)
-    return any(
-        node.get_name() == text and node.get_state_set().contains(Atspi.StateType.SHOWING)
-        for node in nodes(desktop)
-    )
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is None or app.get_process_id() not in owned:
+            continue
+        for node in nodes(app):
+            if (node.get_name() == text and (roles is None or node.get_role() in roles)
+                    and node.get_state_set().contains(Atspi.StateType.SHOWING)):
+                return node
+    return None
+
+
+def fill(pid, name, value):
+    node = wait(lambda: find(pid, name, (Atspi.Role.ENTRY, Atspi.Role.TEXT, Atspi.Role.PASSWORD_TEXT)), name)
+    assert Atspi.EditableText.set_text_contents(node, value)
+
+
+def click(pid, name, roles):
+    node = wait(lambda: find(pid, name, roles), name)
+    assert Atspi.Action.do_action(node, 0)
+
+
+def measure(pid):
+    # Sum resident memory of this GUI and its own WebKit descendants; the
+    # unrelated X server, test runner and already running service are excluded.
+    totals = {"Rss": 0, "Pss": 0}
+    measured = set()
+    owned = process_tree(pid)
+    unknown = set()
+    for candidate in owned:
+        try:
+            lines = Path("/proc", str(candidate), "smaps_rollup").read_text().splitlines()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            unknown.add(candidate)
+            continue
+        values = {key: int(rest.split()[0]) for line in lines
+                  for key, _, rest in [line.partition(":")] if key in totals}
+        assert set(values) == set(totals)
+        for key, value in values.items():
+            totals[key] += value
+        measured.add(candidate)
+    assert pid in measured and len(measured) >= 2 and totals["Pss"] > 0
+    scope = "complete observed process tree" if not unknown else "partial; some processes unavailable"
+    print(f"Idle native GUI process tree ({scope}; measured {len(measured)}/{len(owned)}, unknown {len(unknown)}): RSS {totals['Rss']} KiB, PSS {totals['Pss']} KiB; service and X server excluded", flush=True)
+
+
+def close_window(proc, env, title):
+    def window_id():
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)], env=env, capture_output=True, text=True)
+        ids = []
+        for item in result.stdout.splitlines():
+            name = subprocess.run(["xdotool", "getwindowname", item], env=env, capture_output=True, text=True)
+            if name.returncode == 0 and name.stdout.strip() == title:
+                ids.append(item)
+        return ids[0] if len(ids) == 1 else None
+    window = wait(window_id, "owned native window")
+    subprocess.run(["xdotool", "windowactivate", "--sync", window], env=env, check=True, timeout=6)
+    subprocess.run(["xdotool", "key", "alt+F4"], env=env, check=True, timeout=6)
+    assert proc.wait(timeout=15) == 0, "native close did not exit normally"
+
+
+def window_manager_ready(env):
+    result = subprocess.run(["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], env=env, capture_output=True, text=True)
+    return result.returncode == 0 and "window id #" in result.stdout
 
 
 @contextmanager
-def child(binary, argv, env, log):
+def child(binary, argv, env, log, cwd):
     with log.open("wb") as output:
-        proc = subprocess.Popen([str(binary), *argv], env=env, stdout=output, stderr=output)
+        proc = subprocess.Popen([str(binary), *argv], env=env, cwd=cwd, stdout=output, stderr=output)
         try:
             yield proc
         finally:
@@ -83,35 +161,65 @@ def qualify(headless, native):
         assert "http://127.0.0.1:9876/" in output and not sentinel.exists()
         assert not (home / ".soulsteads/workboard").exists()
         assert subprocess.check_output([headless, "--version"], env=env) == subprocess.check_output([native, "--version"], env=env)
-        # Use the supported ordinary first-run entrypoint, not a synthetic service.
-        with child(native, ["setup", "--foreground", "--port", "0"], env, root / "setup.log") as server:
-            directory = home / ".soulsteads/workboard/humans"
-            hint = directory / "foreground.port"
-            launcher = directory / "open-setup.html"
-            wait(lambda: hint.is_file() and launcher.is_file(), "private foreground listener and launcher")
-            port = wait(lambda: int(hint.read_text()) if hint.read_text().isdigit() else None, "actual foreground listener")
-            assert server.poll() is None
-            url = f"http://127.0.0.1:{port}/"
-            def responding():
-                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                with opener.open(url, timeout=2) as response:
-                    return response.status == 200 and response.headers.get("X-Soulsteads-Product") == "workboard"
-            wait(responding, "actual Workboard HTTP product witness")
-            # No helper process, no application service auto-start: this is the
-            # same native executable opening the already running private setup.
-            with child(native, ["app", "--port", str(port)], env, root / "app.log") as window:
-                wait(lambda: visible("Create account"), "native WebKit rendered the actual first-owner form")
-                assert window.poll() is None and server.poll() is None
-                assert Path(f"/proc/{window.pid}/exe").resolve() == native.resolve()
-                assert Path(f"/proc/{server.pid}/exe").resolve() == native.resolve()
-                assert not sentinel.exists()
-                # Resident memory of this actual GUI process only. Renderer
-                # subprocesses are intentionally not included in this metric.
-                status = Path(f"/proc/{window.pid}/status").read_text().splitlines()
-                rss = next(line for line in status if line.startswith("VmRSS:"))
-                print("Measured native GUI process", rss, flush=True)
-            assert server.poll() is None and responding()
-            print("Native Workboard rendered first-owner setup with the same executable; closing the GUI process did not stop the existing service.", flush=True)
+        assert "Desktop mode: headless" in subprocess.check_output([headless, "--help"], env=headless_env, text=True).splitlines()
+        assert "Desktop mode: integrated" in subprocess.check_output([native, "--help"], env=headless_env, text=True).splitlines()
+        # Server has no graphical environment: its normal optional xdg-open
+        # must not consume the single-use owner invitation in a second browser.
+        with child(Path("/usr/bin/openbox"), ["--sm-disable"], env, root / "window-manager.log", home):
+            wait(lambda: window_manager_ready(env), "isolated native window manager")
+            with child(native, ["setup", "--foreground", "--port", "0"], headless_env, root / "setup.log", home) as server:
+                directory = home / ".soulsteads/workboard/humans"
+                hint = directory / "foreground.port"
+                launcher = directory / "open-setup.html"
+                wait(lambda: hint.is_file() and launcher.is_file(), "private foreground listener and launcher")
+                port = wait(lambda: int(hint.read_text()) if hint.read_text().isdigit() else None, "actual foreground listener")
+                assert server.poll() is None
+                url = f"http://127.0.0.1:{port}/"
+                def responding():
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    with opener.open(url, timeout=2) as response:
+                        return response.status == 200 and response.headers.get("X-Soulsteads-Product") == "workboard"
+                wait(responding, "actual Workboard HTTP product witness")
+                wrong = port + 1 if port < 65535 else port - 1
+                refusal = subprocess.run([native, "app", "--port", str(wrong), "--open-setup", launcher],
+                                         env=env, cwd=home, capture_output=True, timeout=10)
+                assert refusal.returncode != 0 and launcher.is_file()
+                password = "Disposable fixture " + secrets.token_hex(12)
+                # Native app opens the exact one-use private setup. Scope all
+                # accessibility interactions to this app's owned process tree.
+                with child(native, ["app", "--port", str(port)], env, root / "app.log", home) as window:
+                    wait(lambda: find(window.pid, "Create account", (Atspi.Role.PUSH_BUTTON,)), "native WebKit rendered actual first-owner form")
+                    assert window.poll() is None and server.poll() is None
+                    assert Path(f"/proc/{window.pid}/exe").resolve() == native.resolve()
+                    assert Path(f"/proc/{server.pid}/exe").resolve() == native.resolve()
+                    assert not sentinel.exists()
+                    fill(window.pid, "Username", "fixture-owner")
+                    fill(window.pid, "Password", password)
+                    click(window.pid, "Create account", (Atspi.Role.PUSH_BUTTON,))
+                    wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "native owner account created")
+                    assert (directory / "accounts.sqlite3").is_file() and (directory / "accounts.sqlite3").stat().st_mode & 0o077 == 0
+                    fill(window.pid, "Username", "fixture-owner")
+                    fill(window.pid, "Password", password)
+                    click(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,))
+                    wait(lambda: find(window.pid, "Board settings"), "native owner administration dashboard")
+                    wait(lambda: find(window.pid, "Sign out", (Atspi.Role.PUSH_BUTTON,)), "signed-in owner")
+                    time.sleep(3)
+                    measure(window.pid)
+                    close_window(window, env, "Soulsteads Workboard")
+                assert server.poll() is None and responding()
+                # Workboard's explicit Linux desktop session binding persists
+                # for this exact product/port profile, not a different window.
+                with child(native, ["app"], env, root / "reopen.log", home) as window:
+                    wait(lambda: find(window.pid, "Board settings"), "same native profile recovered owner dashboard")
+                    click(window.pid, "Sign out", (Atspi.Role.PUSH_BUTTON,))
+                    wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "owner logout")
+                    close_window(window, env, "Soulsteads Workboard")
+                with child(native, ["app", "--port", str(port)], env, root / "signed-out.log", home) as window:
+                    wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "same profile remains signed out")
+                    assert not find(window.pid, "Board settings")
+                    close_window(window, env, "Soulsteads Workboard")
+                assert server.poll() is None and responding() and not sentinel.exists()
+                print("Native Workboard enrolled a disposable owner, opened the owner dashboard, closed normally, recovered the same profile, signed out and stayed signed out; original foreground server remained running.", flush=True)
 
 
 if __name__ == "__main__":

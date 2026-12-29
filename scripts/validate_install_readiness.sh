@@ -121,8 +121,19 @@ install_service() {
 start_listener "$tmp/board.sqlite3"
 install_service "$server" >"$tmp/install.log" 2>&1 || { cat "$tmp/install.log" >&2; exit 1; }
 grep -Fq "Workboard is ready: http://127.0.0.1:$port" "$tmp/install.log"
-grep -Fq "$(printf '%q app --port %s' "$binary" "$port")" "$tmp/install.log"
-grep -Fq "Browser URL: http://127.0.0.1:$port/" "$tmp/install.log"
+help=$("$binary" --help)
+if grep -Fxq 'Desktop mode: integrated' <<< "$help"; then
+    grep -Fxq "Native desktop command: $(printf '%q app --port %s' "$binary" "$port")" "$tmp/install.log"
+elif grep -Fxq 'Desktop mode: headless' <<< "$help"; then
+    grep -Fxq 'Native desktop is not included in this headless build; use the browser.' "$tmp/install.log"
+    if grep -Fq "$(printf '%q app --port %s' "$binary" "$port")" "$tmp/install.log"; then exit 1; fi
+elif grep -Eq '^[[:space:]]+app[[:space:]]+Open[[:space:]]' <<< "$help"; then
+    grep -Fxq "Desktop command (older separate Linux desktop app required): $(printf '%q app --port %s' "$binary" "$port")" "$tmp/install.log"
+else
+    grep -Fxq 'Desktop command is not available in this installed build; use the browser.' "$tmp/install.log"
+    if grep -Fq "$(printf '%q app --port %s' "$binary" "$port")" "$tmp/install.log"; then exit 1; fi
+fi
+grep -Fq "Browser URL (verified listening): http://127.0.0.1:$port/" "$tmp/install.log"
 grep -Fq -- "\"--listen\" \"127.0.0.1:$port\"" "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
 kill "$server"
 wait "$server" 2>/dev/null || true
@@ -147,7 +158,7 @@ if install_service "$pending" >"$tmp/install.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'Could not confirm the Workboard service is listening' "$tmp/install.log"
-if grep -Eq 'Workboard is ready:|Desktop command|Browser URL:' "$tmp/install.log"; then
+if grep -Eq 'Workboard is ready:|Desktop command|Native desktop|Browser URL' "$tmp/install.log"; then
     cat "$tmp/install.log" >&2
     exit 1
 fi

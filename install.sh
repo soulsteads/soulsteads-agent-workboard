@@ -1,6 +1,32 @@
 #!/usr/bin/env bash
 # Install the published CLI, or explicitly start a local Workboard.
 # Keep the invocation at EOF so a truncated stream cannot act mid-script.
+# Product-owned UI guidance; read only the trusted installed CLI's top-level help.
+# BEGIN WORKBOARD DESKTOP GUIDANCE
+workboard_desktop_hint_from_help() {
+    local binary=$1 platform=$2 port=$3 help=$4 command
+    printf -v command '%q app' "$binary"
+    if [[ -n $port ]]; then command="$command --port $port"; fi
+    if grep -Fxq 'Desktop mode: integrated' <<< "$help"; then
+        printf 'Native desktop command: %s\n' "$command"
+    elif grep -Fxq 'Desktop mode: headless' <<< "$help"; then
+        printf '%s\n' 'Native desktop is not included in this headless build; use the browser.'
+    elif grep -Fxq 'Desktop mode: unsupported' <<< "$help" || [[ $platform != Linux ]]; then
+        printf '%s\n' 'Native desktop is not available on this installed platform; use the browser.'
+    elif grep -Eq '^[[:space:]]+app[[:space:]]+Open[[:space:]]' <<< "$help"; then
+        printf 'Desktop command (older separate Linux desktop app required): %s\n' "$command"
+    else
+        printf '%s\n' 'Desktop command is not available in this installed build; use the browser.'
+    fi
+}
+# END WORKBOARD DESKTOP GUIDANCE
+workboard_desktop_hint() {
+    local binary=$1 platform=$2 port=$3 help
+    help=$("$binary" --help 2>/dev/null) || help=
+    workboard_desktop_hint_from_help "$binary" "$platform" "$port" "$help"
+}
+
+
 workboard_bootstrap() (
 set -euo pipefail
 
@@ -388,12 +414,12 @@ service_owns_listener() {
 print_console_commands() {
     local command_path=$binary
     [[ $command_path == /* ]] || command_path="$(pwd -P)/$command_path"
-    if "$binary" app --help >/dev/null 2>&1; then
-        printf 'Desktop command or browser guidance (Linux; older releases may need a separate app): %q app --port %s\n' "$command_path" "$port"
+    workboard_desktop_hint "$command_path" "$(uname -s)" "$port"
+    if [[ $mode == --install-service ]]; then
+        printf 'Browser URL (verified listening): http://127.0.0.1:%s/\n' "$port"
     else
-        printf 'Desktop command is not available in this build: %q app\n' "$command_path"
+        printf 'Browser URL once started: http://127.0.0.1:%s/\n' "$port"
     fi
-    printf 'Browser URL: http://127.0.0.1:%s/\n' "$port"
 }
 
 cleanup
@@ -850,11 +876,7 @@ workboard_release_with_hints() (
     # parsing its messages or probing any private board state.
     bin_dir=${SOULSTEADS_BIN_DIR:-$HOME/.soulsteads/bin}
     binary="${bin_dir%/}/soulsteads-workboard"
-    if "$binary" app --help >/dev/null 2>&1; then
-        printf 'Desktop command or browser guidance (Linux; older releases may need a separate app): %q app\n' "$binary"
-    else
-        printf 'Desktop command is not available in this build: %q app\n' "$binary"
-    fi
+    workboard_desktop_hint "$binary" "$(uname -s)" ""
     printf 'Default browser URL once configured and started: http://127.0.0.1:7878/\n'
     printf 'Fresh board, start in this terminal: %q setup --foreground\n' "$binary"
     printf 'Existing service: %q service status; then %q service start if stopped.\n' "$binary" "$binary"

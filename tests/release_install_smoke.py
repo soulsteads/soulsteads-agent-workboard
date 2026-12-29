@@ -14,6 +14,21 @@ import urllib.request
 # An incomplete compound command must not create a database, install files,
 # or register a service. A complete dry run and plan remain write-free.
 root = Path(__file__).resolve().parents[1]
+# Pure capability rendering cases, independent from the published binary's era.
+source = (root / "install.sh").read_text()
+renderer = source.split("# BEGIN WORKBOARD DESKTOP GUIDANCE\n", 1)[1].split("# END WORKBOARD DESKTOP GUIDANCE", 1)[0]
+for platform, help_text, expected in (
+    ("Linux", "Desktop mode: integrated", "Native desktop command: /tmp/Workboard\\ QA/soulsteads-workboard app --port 8411"),
+    ("Linux", "Desktop mode: headless", "Native desktop is not included in this headless build; use the browser."),
+    ("Darwin", "Desktop mode: unsupported", "Native desktop is not available on this installed platform; use the browser."),
+    ("Linux", "  app  Open the optional desktop", "Desktop command (older separate Linux desktop app required): /tmp/Workboard\\ QA/soulsteads-workboard app --port 8411"),
+    ("Darwin", "  app  Open the optional desktop", "Native desktop is not available on this installed platform; use the browser."),
+    ("Linux", "Usage: command", "Desktop command is not available in this installed build; use the browser."),
+):
+    actual = subprocess.check_output(["/bin/bash", "-c", renderer + '\nworkboard_desktop_hint_from_help "$@"', "_", "/tmp/Workboard QA/soulsteads-workboard", platform, "8411", help_text], text=True)
+    assert actual.strip() == expected, actual
+print("Verified native, headless, unsupported, legacy and absent desktop guidance.")
+
 # Dynamic release mode validates the installation path even for a dry run;
 # a root-owned sticky /tmp is a download parent, not an install ancestor.
 parent = Path(os.environ.get("RUNNER_TEMP") or str(Path.home())).resolve()
@@ -40,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="workboard-installer-stream-", dir=paren
                                   env=env, cwd=home, capture_output=True,
                                   timeout=90 if args == ["--dry-run"] else 10)
         assert complete.returncode == 0 and expected.encode() in complete.stdout, complete.stderr
-        assert b"Desktop command" not in complete.stdout and b"once configured and started" not in complete.stdout
+        assert b"Desktop command" not in complete.stdout and b"Native desktop" not in complete.stdout and b"once configured and started" not in complete.stdout
         assert not list(home.iterdir()), "Installer dry run or plan wrote files"
     incompatible = subprocess.run(["bash", "-s", "--", "--plan", "--start"], input=source,
                                   env=env, cwd=home, capture_output=True, timeout=10)
