@@ -361,6 +361,19 @@ fn router_with_access(
         .layer(Extension(human))
         .layer(middleware::from_fn(headers))
 }
+fn api_only(app: Router) -> Router {
+    app.layer(middleware::from_fn(
+        |request: axum::extract::Request, next: Next| async move {
+            let path = request.uri().path();
+            if path == "/api" || path.starts_with("/api/") {
+                next.run(request).await
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        },
+    ))
+}
+
 fn asset(content_type: &'static str, body: impl IntoResponse) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, content_type)], body)
 }
@@ -830,6 +843,28 @@ pub async fn serve_with_settings(
     dev_allow_http_loopback: bool,
     local_settings: (Option<crate::settings::Installation>, bool),
 ) -> std::io::Result<()> {
+    serve_with_settings_ui(
+        store,
+        address,
+        accounts,
+        proxy_origin,
+        dev_allow_http_loopback,
+        local_settings,
+        true,
+    )
+    .await
+}
+
+/// Serve with optional browser pages; the authenticated API remains available.
+pub async fn serve_with_settings_ui(
+    store: Store,
+    address: SocketAddr,
+    accounts: Option<Accounts>,
+    proxy_origin: Option<String>,
+    dev_allow_http_loopback: bool,
+    local_settings: (Option<crate::settings::Installation>, bool),
+    web_ui: bool,
+) -> std::io::Result<()> {
     if accounts.is_some() && !address.ip().is_loopback() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -854,6 +889,7 @@ pub async fn serve_with_settings(
         dev_allow_http_loopback,
         local_settings,
         None,
+        web_ui,
     )
     .await
 }
@@ -917,6 +953,7 @@ pub async fn serve_fresh_local(
         true,
         (installation, false),
         registration,
+        true,
     )
     .await
 }
@@ -943,6 +980,7 @@ async fn serve_bound(
     dev_allow_http_loopback: bool,
     local_settings: (Option<crate::settings::Installation>, bool),
     registration: Option<FreshOwnerSetup>,
+    web_ui: bool,
 ) -> std::io::Result<()> {
     let human = accounts
         .map(|accounts| {
@@ -969,19 +1007,22 @@ async fn serve_bound(
     #[cfg(unix)]
     let (app, issuer) = {
         let viewer = BoardViewer(std::env::var("WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256").ok());
-        let (launch, issuer) =
-            match manager_login::Launch::configure(listener.local_addr()?, viewer.clone())? {
-                Some((launch, socket)) => {
-                    let router = launch.issuer();
-                    (
-                        Some(launch),
-                        Some(tokio::spawn(
-                            async move { axum::serve(socket, router).await },
-                        )),
-                    )
-                }
-                None => (None, None),
-            };
+        let (launch, issuer) = match if web_ui {
+            manager_login::Launch::configure(listener.local_addr()?, viewer.clone())?
+        } else {
+            None
+        } {
+            Some((launch, socket)) => {
+                let router = launch.issuer();
+                (
+                    Some(launch),
+                    Some(tokio::spawn(
+                        async move { axum::serve(socket, router).await },
+                    )),
+                )
+            }
+            None => (None, None),
+        };
         (
             router_with_manager(
                 db.clone(),
@@ -1002,6 +1043,7 @@ async fn serve_bound(
         listener.local_addr()?,
         managed_listener,
     )));
+    let app = if web_ui { app } else { api_only(app) };
     let delivery = tokio::spawn(crate::webhooks::run(db, hub.subscribe()));
     let closing = hub;
     let result = axum::serve(listener, app)
@@ -1260,6 +1302,24 @@ mod admin_tests {
         }
         let overview = db.lock().unwrap().observation(None).unwrap();
         assert_eq!(overview["agents"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn api_only_hides_browser_routes_and_preserves_api_authentication() {
+        let app = api_only(router(Store::open(":memory:").unwrap()));
+        for path in ["/", "/app.js", "/human", "/admin/activity", "/favicon.svg"] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let response = app
+            .oneshot(Request::get("/api/schema").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

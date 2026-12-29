@@ -75,6 +75,7 @@ fn service_port() -> Result<Option<u16>, Value> {
         listen,
         web_settings,
         print_listen: false,
+        no_web_ui: false,
         human_origin,
         human_dev_allow_http_loopback,
     } = args.mode
