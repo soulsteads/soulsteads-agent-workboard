@@ -95,3 +95,10 @@ fresh disposable volume. Run the offline image smoke locally with:
 ```sh
 sh scripts/smoke-container.sh "$engine" "$image"
 ```
+
+### API-only mode
+
+Add `-e SOULSTEADS_WEB_UI=false` to the `run -d` command, or append
+`--no-web-ui` after `web`, to disable browser pages and the Manager browser
+launcher. The authenticated API remains on the same listener. Restart the
+container with the same volume to change this setting.
