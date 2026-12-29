@@ -2,8 +2,8 @@
 # Trusted fresh Git checkout only; packaged sources use the ordinary web tests.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-PLATFORM_COMMIT=97401055e9d67fb5f1f304e7b2b3f0b4ff388663
-MANIFEST_SHA256=4de6ce56105d43bef052f11d77c22e3e2d4e5c07bbcf99d3877f54cd2de7a8dc
+PLATFORM_COMMIT=cf856c40882b6c1ef34a207733b09c1fd5e8143b
+MANIFEST_SHA256=c753b13015fee0c5fa8bb3dd07cc732a1aac79881c85cec0aaf05638df548748
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
 [[ "$PLATFORM_COMMIT" =~ ^[0-9a-f]{40}$ ]]
