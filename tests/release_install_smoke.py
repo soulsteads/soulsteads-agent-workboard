@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix="workboard-installer-stream-", dir=paren
                                   env=env, cwd=home, capture_output=True,
                                   timeout=90 if args == ["--dry-run"] else 10)
         assert complete.returncode == 0 and expected.encode() in complete.stdout, complete.stderr
+        assert b"Desktop command" not in complete.stdout and b"once configured and started" not in complete.stdout
         assert not list(home.iterdir()), "Installer dry run or plan wrote files"
     incompatible = subprocess.run(["bash", "-s", "--", "--plan", "--start"], input=source,
                                   env=env, cwd=home, capture_output=True, timeout=10)

@@ -147,7 +147,11 @@ jobs:
           IFS= read -r first_line <<< "$selection"
           [[ $first_line =~ ^workboard[[:space:]](v[0-9]+\.[0-9]+\.[0-9]+)[[:space:]] ]]
           selected=${BASH_REMATCH[1]}
-          cat install.sh | bash
+          install_output=$(cat install.sh | bash)
+          printf '%s\n' "$install_output"
           binary="$HOME/.soulsteads/bin/soulsteads-workboard"
+          grep -Fq "$(printf '%q app' "$binary")" <<<"$install_output"
+          grep -Fq 'Default browser URL once configured and started: http://127.0.0.1:7878/' <<<"$install_output"
+          grep -Fq 'No service was started.' <<<"$install_output"
           test "$("$binary" --version)" = "soulsteads-workboard ${selected#v}"
           python3 -B tests/release_install_smoke.py "$binary"

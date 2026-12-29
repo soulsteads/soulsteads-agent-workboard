@@ -121,6 +121,8 @@ install_service() {
 start_listener "$tmp/board.sqlite3"
 install_service "$server" >"$tmp/install.log" 2>&1 || { cat "$tmp/install.log" >&2; exit 1; }
 grep -Fq "Workboard is ready: http://127.0.0.1:$port" "$tmp/install.log"
+grep -Fq "$(printf '%q app --port %s' "$binary" "$port")" "$tmp/install.log"
+grep -Fq "Browser URL: http://127.0.0.1:$port/" "$tmp/install.log"
 grep -Fq -- "\"--listen\" \"127.0.0.1:$port\"" "$XDG_CONFIG_HOME/systemd/user/soulsteads-workboard.service"
 kill "$server"
 wait "$server" 2>/dev/null || true
@@ -145,7 +147,7 @@ if install_service "$pending" >"$tmp/install.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'Could not confirm the Workboard service is listening' "$tmp/install.log"
-if grep -Fq 'Workboard is ready:' "$tmp/install.log"; then
+if grep -Eq 'Workboard is ready:|Desktop command|Browser URL:' "$tmp/install.log"; then
     cat "$tmp/install.log" >&2
     exit 1
 fi

@@ -385,6 +385,17 @@ service_owns_listener() {
     return 1
 }
 
+print_console_commands() {
+    local command_path=$binary
+    [[ $command_path == /* ]] || command_path="$(pwd -P)/$command_path"
+    if "$binary" app --help >/dev/null 2>&1; then
+        printf 'Desktop command (Linux, separately installed desktop app required): %q app --port %s\n' "$command_path" "$port"
+    else
+        printf 'Desktop command is not available in this build: %q app\n' "$command_path"
+    fi
+    printf 'Browser URL: http://127.0.0.1:%s/\n' "$port"
+}
+
 cleanup
 trap - EXIT
 if [[ $mode == --install-service ]]; then
@@ -424,6 +435,7 @@ if [[ $mode == --install-service ]]; then
            service_owns_listener; then
             service_action enable
             printf 'Workboard is ready: http://127.0.0.1:%s\n' "$port"
+            print_console_commands
             printf '%s\n' 'Sign in with the browser key shown on fresh setup (or your existing key).'
             exit 0
         fi
@@ -432,6 +444,7 @@ if [[ $mode == --install-service ]]; then
     service_start_failed
 fi
 printf 'Starting Workboard on http://127.0.0.1:%s. Wait for the server to start before signing in. Stop with Ctrl-C.\n' "$port" >&2
+print_console_commands >&2
 exec "$binary" "${db_args[@]}" web "${web_args[@]}"
 )
 
@@ -825,10 +838,32 @@ printf 'No service was started. Next: %s\n' "$setup"
 # END PLATFORM GENERATED RELEASE INSTALLER
 )
 
+# Product-owned post-install guidance. Call the generated installer as a
+# standalone command under errexit (not a condition that would suppress it).
+workboard_release_with_hints() (
+    set -e
+    workboard_release "$@"
+    for arg in "$@"; do
+        case "$arg" in --help|-h|--dry-run) exit 0;; esac
+    done
+    # Match the generated adapter's already validated destination, without
+    # parsing its messages or probing any private board state.
+    bin_dir=${SOULSTEADS_BIN_DIR:-$HOME/.soulsteads/bin}
+    binary="${bin_dir%/}/soulsteads-workboard"
+    if "$binary" app --help >/dev/null 2>&1; then
+        printf 'Desktop command (Linux, separately installed desktop app required): %q app\n' "$binary"
+    else
+        printf 'Desktop command is not available in this build: %q app\n' "$binary"
+    fi
+    printf 'Default browser URL once configured and started: http://127.0.0.1:7878/\n'
+    printf 'Fresh board, start in this terminal: %q setup --foreground\n' "$binary"
+    printf 'Existing service: %q service status; then %q service start if stopped.\n' "$binary" "$binary"
+)
+
 # Keep every executable invocation inside this final complete compound block.
 {
     case "${1:-}" in
-        ""|--version|--source|--dry-run) workboard_release "$@" ;;
+        ""|--version|--source|--dry-run) workboard_release_with_hints "$@" ;;
         *) workboard_bootstrap "$@" ;;
     esac
 }
