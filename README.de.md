@@ -4,7 +4,7 @@
 
 Dies ist eine vollständige Übersetzung der englischen README; [die englische Fassung](README.md) ist maßgeblich. Die Übersetzung ändert weder die Anwendungsoberfläche noch die Befehle.
 
-<!-- English source: README.md at 4e62d3322d792691094f22c251f9e39a3675c6b3 (blob 198507658bed67e81cb74b4a476c3624cbfee861). -->
+<!-- English source: README.md at 4e62d3322d79 (blob 198507658bed). -->
 
 ![Agent Workboard — Sieh, wer für den nächsten Schritt verantwortlich ist.](assets/masthead.svg)
 
@@ -74,22 +74,6 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboa
 ```
 
 Damit installierst du die neueste stabile veröffentlichte CLI, ohne eine Datenbank anzulegen oder einen Dienst zu starten. Befolge bei Bedarf die ausgegebenen PATH-Anweisungen. [Öffne dein Board mit der installierten CLI](docs/operations.md#start-an-installed-release).
-
-**Starte unter Linux einen Benutzerdienst** aus deiner normalen systemd-Anmeldesitzung. Befolge zuerst die PATH-Anweisungen des Installers, damit die Einrichtung deinen installierten Build verwendet. So läuft dein Board auch dann weiter, wenn du das Terminal schließt:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
-```
-
-Bewahre bei der Ersteinrichtung den einmalig ausgegebenen Schlüssel privat auf. Öffne die ausgegebene lokale Adresse, melde dich mit **Workboard key** an und füge dein erstes Issue hinzu. [Stoppe oder starte den Dienst neu](docs/operations.md#systemd-service-installation), ohne dein Board zu verlieren. Es ist weder ein Modell noch ein separater Datenbankserver oder ein anderer Soulsteads-Dienst erforderlich.
-
-**Alternativ im Vordergrund ausführen:** Unter Linux x86-64 verwendet der folgende Kurzbefehl eine installierte CLI oder lädt ein kompatibles Release herunter. Auf unterstützten Plattformen kannst du auch [deine installierte CLI direkt starten](docs/operations.md#start-an-installed-release).
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
-```
-
-Lass das Terminal geöffnet, während du Workboard nutzt. Drücke Ctrl+C zum Beenden; Datenbank und Schlüssel bleiben erhalten, und mit demselben Befehl öffnest du dein Board erneut.
 
 [Native Releases](docs/native-releases.md) · [Docker oder Podman](docs/containers.md)
 

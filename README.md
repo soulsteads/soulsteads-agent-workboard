@@ -64,41 +64,14 @@ Open a finished issue to see what the worker submitted and what an independent r
 
 **Install the released CLI** with Bash (no checkout or sudo):
 
-**Linux compatibility**
-
-- **Tested:** Arch Linux (x86-64), installing stable v0.5.0. Debian 13 passed the installer dry-run; separate v0.6.0 native package tests passed on Ubuntu 24.04.
-- **Requirements:** glibc 2.39 or newer, Bash, curl, tar and checksum tools. No DEB or package manager needed. The prebuilt archive targets glibc, not Alpine’s musl.
-- **Omarchy:** Its Arch base should work with these requirements; desktop and systemd service behavior have not been directly tested.
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-This installs the latest stable published CLI without creating a database or starting a service. Follow the printed PATH instructions if needed. [Open your board with the installed CLI](docs/operations.md#start-an-installed-release).
-
-To install an explicitly selected prerelease before all platforms are published, use `--version vX.Y.Z` with `jq` installed. The selected archive must be available and checksum-verified; the default stable installer still requires a complete release.
-
-**Start a per-user service on Linux** from your normal systemd login session. Follow the PATH instructions printed by your installer first, so setup uses your installed build. This keeps your board running when you close the terminal:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
-```
-
-On first setup, save the one-time key privately. Open the printed local address, sign in with **Workboard key**, and add your first issue. [Stop or restart the service](docs/operations.md#systemd-service-installation) without losing your board. No model, separate database server, or other Soulsteads service is needed.
-
-Using Linuxbrew? See [keeping the service available across upgrades](docs/operations.md#linuxbrew-upgrades) before removing older versions.
-
-**Run in the foreground instead:** On Linux x86-64, the shortcut below uses an installed CLI or downloads a compatible release. You can also [start your installed CLI directly](docs/operations.md#start-an-installed-release) on supported platforms.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
-```
-
-Keep that terminal open while you use Workboard. Press Ctrl+C to stop; your database and key stay in place, and the same command reopens your board.
-
-If port 7878 is busy, add `--port 8188` to the foreground command. See
-[custom service ports and managed settings](docs/operations.md#quickstart-options)
-for a permanent listener change with a compatible local build.
+Follow the printed next step to [open your board](docs/operations.md#start-an-installed-release).
+Create a task, assign it and refresh the page to confirm it was saved.
+[Run as a service](docs/operations.md#systemd-service-installation) if you
+want the board to stay available when you close the terminal.
 
 [Native releases](docs/native-releases.md) · [Docker or Podman](docs/containers.md)
 

@@ -594,13 +594,16 @@ any local proxy and saved links.
 
 ## Quickstart options
 
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
+
 The [README quickstart](../README.md#quickstart) installs the published CLI
 and shows how to start a user service from a regular Linux systemd login.
 On Linux x86-64, this shortcut also downloads a compatible release if a
 supported executable is not installed:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
+bash install.sh --install-service
 ```
 
 The installer verifies that the Workboard process owns its localhost
@@ -673,7 +676,7 @@ With the default target directory, the binary is
 A different existing file is refused rather than overwritten. Use
 `./build.sh --help` for options.
 
-The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541553e01b439a13b464e6fe24d865a) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
+The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde0773…`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
 
 ### Start an installed release
 
@@ -1068,3 +1071,5 @@ Existing `done` records remain historical after upgrade; missing submission/revi
 fields deserialize as absent. They are not retroactively represented as reviewed.
 New closures require the gate. Back up the stopped SQLite database before upgrading;
 restore the backup with the previous binary if rollback is necessary.
+
+[Full verification digests](../verification-digests.tsv) are indexed by the prefixes shown here.
