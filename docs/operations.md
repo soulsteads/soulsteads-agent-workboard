@@ -417,6 +417,13 @@ data. Existing agent, `wbv_`, and `wba_` key behavior is unchanged.
 
 #### Prepare a separate private account store
 
+For v0.6.0 and supporting builds, this is the host-owner setup path for SSH
+or a headless installation that should not ask the browser user to type an
+enrollment code. After creating the account, start the listener with its
+reviewed configuration (HTTPS for remote access) and sign in using the
+username and password. This does not remove API keys or grant new remote
+setup authority. Older v0.5.0 builds lack the named-account command.
+
 Run bootstrap locally as the same OS user that will run Workboard. Use a new
 absolute, owner-only `0700` directory with no symlink or group/other-writable
 ancestors. Do not point it at a shared `/tmp` path or the board database itself.
@@ -594,13 +601,14 @@ any local proxy and saved links.
 
 ## Quickstart options
 
-The [README quickstart](../README.md#quickstart) installs the published CLI
-and shows how to start a user service from a regular Linux systemd login.
-On Linux x86-64, this shortcut also downloads a compatible release if a
-supported executable is not installed:
+The [README quickstart](../README.md#quickstart) installs the published CLI.
+On a fresh Linux install with a private terminal and systemd user session,
+press Enter to create a local board and start its service. Headless and macOS
+installs print the next command. To install a service later, save the installer
+and run it locally.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
+bash install.sh --install-service
 ```
 
 The installer verifies that the Workboard process owns its localhost
@@ -639,7 +647,15 @@ entrypoint. Use `--dry-run` to preview a release or source selection and
 `bash install.sh --plan` to see the setup plan without changing anything.
 The release installer verifies the official GitHub release's complete checksum
 manifest and selected executable identity before publication. It does not
-silently fall back to source or replace a different installed executable.
+silently fall back to source. Rerun the plain installer to update the canonical
+CLI, or select an exact released version. It replaces the verified executable
+atomically without retaining an old copy; an identical release is a no-op. No
+board setup is rerun. Linux restarts only a matching running direct user service
+and verifies that it loaded the new executable. A stopped service is never
+started; private Linuxbrew, system, other-path and macOS services remain under
+their existing lifecycle controls. A custom destination or `--source` retains
+its no-clobber behavior. An older release is only a binary rollback, not a
+rollback of the database.
 Source mode requires the usual build prerequisites (Rust/Cargo, Python 3 for
 the explicit staged install, Git and the documented platform build tools). To review
 before running, download `install.sh` from a specific commit you trust, read

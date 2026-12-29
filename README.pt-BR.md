@@ -73,6 +73,10 @@ Abra uma issue concluída para ver o que foi enviado pelo agente responsável e 
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
+Execute novamente o mesmo comando para atualizar a CLI em `~/.soulsteads/bin`. A configuração existente é preservada; um serviço parado não é iniciado.
+
+[v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): As versões compatíveis permitem criar a primeira conta com nome de usuário e senha; o guia explica a opção de terminal privado para SSH.
+
 Isso instala a versão estável mais recente publicada da CLI, sem criar um banco de dados nem iniciar um serviço. Siga as instruções de PATH exibidas, se necessário. [Abra seu quadro usando a CLI instalada](docs/operations.md#start-an-installed-release).
 
 **Inicie um serviço por usuário no Linux** a partir de sua sessão normal de login com systemd. Siga primeiro as instruções de PATH exibidas pelo instalador, para que a configuração use o build instalado. Isso mantém seu quadro funcionando ao fechar o terminal:

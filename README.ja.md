@@ -73,6 +73,10 @@ Workboard は人と AI エージェント向けのセルフホスト型タスク
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
+同じコマンドを再実行すると、`~/.soulsteads/bin` の既存 CLI を更新できます。既存の設定は保持され、停止中のサービスは起動しません。
+
+[v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): 対応ビルドでは最初の所有者をユーザー名とパスワードで設定できます。SSH 用のプライベート端末手順はガイドを参照してください。
+
 公開済みの最新安定版 CLI がインストールされ、データベースの作成やサービスの起動は行われません。必要に応じて表示される PATH の手順に従ってください。[インストールした CLI でボードを開く](docs/operations.md#start-an-installed-release)。
 
 **Linux でユーザー単位のサービスを起動**するには、通常の systemd ログインセッションで次の操作を行います。セットアップがインストール済みのビルドを使うように、まずインストーラーが表示する PATH の手順に従ってください。ターミナルを閉じてもボードが動作し続けます。
