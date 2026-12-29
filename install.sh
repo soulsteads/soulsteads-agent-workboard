@@ -389,7 +389,7 @@ print_console_commands() {
     local command_path=$binary
     [[ $command_path == /* ]] || command_path="$(pwd -P)/$command_path"
     if "$binary" app --help >/dev/null 2>&1; then
-        printf 'Desktop command (Linux, separately installed desktop app required): %q app --port %s\n' "$command_path" "$port"
+        printf 'Desktop command or browser guidance (Linux; older releases may need a separate app): %q app --port %s\n' "$command_path" "$port"
     else
         printf 'Desktop command is not available in this build: %q app\n' "$command_path"
     fi
@@ -851,7 +851,7 @@ workboard_release_with_hints() (
     bin_dir=${SOULSTEADS_BIN_DIR:-$HOME/.soulsteads/bin}
     binary="${bin_dir%/}/soulsteads-workboard"
     if "$binary" app --help >/dev/null 2>&1; then
-        printf 'Desktop command (Linux, separately installed desktop app required): %q app\n' "$binary"
+        printf 'Desktop command or browser guidance (Linux; older releases may need a separate app): %q app\n' "$binary"
     else
         printf 'Desktop command is not available in this build: %q app\n' "$binary"
     fi

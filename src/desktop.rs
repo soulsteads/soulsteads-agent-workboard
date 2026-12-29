@@ -150,10 +150,5 @@ pub(super) fn open(
         Some(port) => port,
         None => service_port()?.unwrap_or(DEFAULT_WEB_LISTEN.port()),
     };
-    product_app::launch(
-        "workboard",
-        Some(port),
-        pending.as_ref().map(|(_, path)| path.as_path()),
-    )
-    .map_err(io_error)
+    super::desktop_dispatch::launch(port, pending.as_ref().map(|(_, path)| path.as_path()))
 }
