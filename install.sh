@@ -567,7 +567,7 @@ workboard_after_release() {
     elif grep -Eq '^[[:space:]]+--foreground([[:space:]]|$)' <<< "$setup_help"; then
         printf 'Next: %q setup --foreground\n' "$binary"
     else
-        printf 'Next: curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | WORKBOARD_BIN=%q bash -s -- --start\n' "$binary"
+        printf 'Save the Workboard installer and run: WORKBOARD_BIN=%q bash install.sh --start\n' "$binary"
     fi
 }
 
