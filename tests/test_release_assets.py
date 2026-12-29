@@ -213,5 +213,127 @@ class ReleaseAssets(unittest.TestCase):
         self.assertIn("--bin soulsteads-workboard", builder)
 
 
+# The official 0.3.2 crate archives have no standalone license file, and
+# carry the VCS identity used by the pinned upstream notice. This fixture
+# models that published metadata with the real committed lock and notice.
+class NativeNoticeSupplement(unittest.TestCase):
+    crates = ("objc2-core-foundation", "objc2-system-configuration")
+    revision = "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+    notice_sha = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        (self.repo / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
+        self.notice = self.repo / "third_party/cargo-notices/objc2-0.3.2/LICENSE.md"
+        self.notice.parent.mkdir(parents=True)
+        self.original = (ROOT / self.notice.relative_to(self.repo)).read_bytes()
+        self.notice.write_bytes(self.original)
+        self.collect = runpy.run_path(ROOT / "scripts/package_native_bundle.py")["package_notices"]
+        self.metadata = {
+            "resolve": {"root": "root", "nodes": [{"id": "root", "deps": []}]},
+            "packages": [{"id": "root"}],
+        }
+        self.sources = {}
+        for crate in self.crates:
+            source = self.root / crate
+            source.mkdir()
+            self.sources[crate] = source
+            # Actual published VCS identities; no standalone LICENSE member.
+            (source / ".cargo_vcs_info.json").write_text(json.dumps({
+                "git": {"sha1": self.revision}, "path_in_vcs": f"framework-crates/{crate}",
+            }))
+            (source / "Cargo.toml").write_text('[package]\nname = "' + crate + '"\n')
+            self.metadata["packages"].append({
+                "id": crate, "name": crate, "version": "0.3.2",
+                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "license": "Zlib OR Apache-2.0 OR MIT", "license_file": None,
+                "manifest_path": str(source / "Cargo.toml"),
+            })
+            self.metadata["resolve"]["nodes"][0]["deps"].append(
+                {"pkg": crate, "dep_kinds": [{"kind": None}]})
+            self.metadata["resolve"]["nodes"].append({"id": crate, "deps": []})
+
+    def package(self):
+        metadata = self.root / "metadata.json"
+        metadata.write_text(json.dumps(self.metadata))
+        bundle = self.root / "bundle"
+        bundle.mkdir()
+        self.collect(metadata, self.repo, bundle)
+        return bundle / "dependency-notices"
+
+    def test_packages_exact_authoritative_notice_for_both_crates(self):
+        self.assertEqual(sha256(self.original).hexdigest(), self.notice_sha)
+        output = self.package()
+        index = (output / "INDEX.tsv").read_text()
+        for crate in self.crates:
+            name = f"{crate}-0.3.2"
+            self.assertEqual((output / name / "LICENSE.md").read_bytes(), self.original)
+            origin = (output / name / "ORIGIN.txt").read_text()
+            self.assertIn(f"https://static.crates.io/crates/{crate}/{name}.crate", origin)
+            self.assertIn(self.revision, origin)
+            self.assertIn(self.notice_sha, origin)
+            self.assertIn(f"{name}\tZlib OR Apache-2.0 OR MIT\tLICENSE.md, ORIGIN.txt", index)
+
+    def test_missing_notice_fails(self):
+        self.notice.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or unsafe supplemental notice"):
+            self.package()
+
+    def test_altered_notice_fails(self):
+        self.notice.write_bytes(self.original + b"\n")
+        with self.assertRaisesRegex(ValueError, "Incorrect supplemental notice checksum"):
+            self.package()
+
+    def test_symlink_notice_fails(self):
+        self.notice.unlink()
+        other = self.root / "outside.md"
+        other.write_bytes(self.original)
+        self.notice.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "Missing or unsafe supplemental notice"):
+            self.package()
+
+    def test_wrong_vcs_origin_fails(self):
+        (self.sources[self.crates[0]] / ".cargo_vcs_info.json").write_text(json.dumps({
+            "git": {"sha1": "b" * 40}, "path_in_vcs": f"framework-crates/{self.crates[0]}",
+        }))
+        with self.assertRaisesRegex(ValueError, "Unexpected supplemental notice VCS provenance"):
+            self.package()
+
+    def test_missing_vcs_origin_fails(self):
+        (self.sources[self.crates[0]] / ".cargo_vcs_info.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing supplemental notice VCS provenance"):
+            self.package()
+
+    def test_wrong_registry_fails(self):
+        self.metadata["packages"][1]["source"] = "registry+https://invalid.example/index"
+        with self.assertRaisesRegex(ValueError, "Unexpected supplemental notice package identity"):
+            self.package()
+
+    def test_wrong_lock_checksum_fails(self):
+        lock = self.repo / "Cargo.lock"
+        text = lock.read_text()
+        known = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
+        self.assertIn(known, text)
+        lock.write_text(text.replace(known, "b" * 64))
+        with self.assertRaisesRegex(ValueError, "Unexpected supplemental notice lock identity"):
+            self.package()
+
+    def test_unknown_version_still_fails_closed(self):
+        self.metadata["packages"][1]["version"] = "0.3.3"
+        with self.assertRaisesRegex(ValueError, "No declared license or notice files"):
+            self.package()
+
+    def test_existing_native_license_remains_unchanged(self):
+        # Linux or other crates with real notice files follow original path.
+        crate = self.crates[0]
+        native_notice = b"synthetic ordinary license fixture\n"
+        (self.sources[crate] / "LICENSE").write_bytes(native_notice)
+        output = self.package() / f"{crate}-0.3.2"
+        self.assertEqual((output / "LICENSE").read_bytes(), native_notice)
+        self.assertFalse((output / "ORIGIN.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

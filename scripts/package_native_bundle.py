@@ -7,10 +7,70 @@ import re
 import shutil
 import stat
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
 LEGAL = re.compile(r"(license|licence|copying|copyright|notice|patents|unlicense)(?:$|[._-])", re.I)
+
+
+# The upstream 0.3.2 framework crates omit the repository's license file from
+# their published archives. Only these exact locked crates may use the pinned
+# upstream text; the full upstream Apple SDK caveat must remain intact.
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+OBJC2_REVISION = "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b"
+OBJC2_NOTICE_SHA256 = "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54"
+OBJC2_ARCHIVES = {
+    "objc2-core-foundation": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
+    "objc2-system-configuration": "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396",
+}
+
+
+def verified_objc2_notice(package, source, repo_root):
+    crate = package["name"]
+    name = f"{crate}-{package['version']}"
+    archive_sha = OBJC2_ARCHIVES.get(crate)
+    if archive_sha is None or package["version"] != "0.3.2":
+        raise ValueError(f"No declared license or notice files for {name}")
+    if (package.get("source") != REGISTRY
+            or package.get("license") != "Zlib OR Apache-2.0 OR MIT"
+            or package.get("license_file") is not None):
+        raise ValueError(f"Unexpected supplemental notice package identity: {name}")
+
+    locked = tomllib.loads((repo_root / "Cargo.lock").read_text())
+    matches = [item for item in locked["package"]
+               if item["name"] == crate and item["version"] == "0.3.2"]
+    if (len(matches) != 1 or matches[0].get("source") != REGISTRY
+            or matches[0].get("checksum") != archive_sha):
+        raise ValueError(f"Unexpected supplemental notice lock identity: {name}")
+
+    vcs_path = source / ".cargo_vcs_info.json"
+    if (not vcs_path.is_file() or vcs_path.is_symlink()
+            or vcs_path.resolve().parent != source):
+        raise ValueError(f"Missing supplemental notice VCS provenance: {name}")
+    vcs = json.loads(vcs_path.read_text())
+    if vcs != {"git": {"sha1": OBJC2_REVISION},
+               "path_in_vcs": f"framework-crates/{crate}"}:
+        raise ValueError(f"Unexpected supplemental notice VCS provenance: {name}")
+
+    notice_path = repo_root / "third_party/cargo-notices/objc2-0.3.2/LICENSE.md"
+    if (not notice_path.is_file() or notice_path.is_symlink()
+            or notice_path.resolve() != repo_root.resolve() / notice_path.relative_to(repo_root)):
+        raise ValueError(f"Missing or unsafe supplemental notice: {name}")
+    notice = notice_path.read_bytes()
+    if hashlib.sha256(notice).hexdigest() != OBJC2_NOTICE_SHA256:
+        raise ValueError(f"Incorrect supplemental notice checksum: {name}")
+
+    # Provenance only, not an additional license or legal conclusion.
+    origin = (
+        f"Crate: {name}\n"
+        f"Registry archive: https://static.crates.io/crates/{crate}/{name}.crate\n"
+        f"Archive SHA-256 (Cargo.lock): {archive_sha}\n"
+        f"Published VCS path: {vcs['path_in_vcs']}\n"
+        f"Upstream notice: https://github.com/madsmtm/objc2/blob/{OBJC2_REVISION}/LICENSE.md\n"
+        f"Notice SHA-256: {OBJC2_NOTICE_SHA256}\n"
+    ).encode("utf-8")
+    return notice, origin
 
 
 def package_notices(metadata_path, repo_root, bundle):
@@ -42,7 +102,12 @@ def package_notices(metadata_path, repo_root, bundle):
         if package["license_file"]:
             files.add(source / package["license_file"])
         if not files:
-            raise ValueError(f"No declared license or notice files for {name}")
+            notice, origin = verified_objc2_notice(package, source, repo_root)
+            target.mkdir(parents=True, exist_ok=False)
+            (target / "LICENSE.md").write_bytes(notice)
+            (target / "ORIGIN.txt").write_bytes(origin)
+            rows.append(f"{name}\t{package['license']}\tLICENSE.md, ORIGIN.txt\n")
+            continue
         copied = []
         for path in sorted(files):
             relative = path.relative_to(source)
