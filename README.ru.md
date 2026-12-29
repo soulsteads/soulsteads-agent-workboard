@@ -4,7 +4,7 @@
 
 Это полный перевод англоязычного README; [английская версия](README.md) является основной. Перевод не меняет интерфейс или команды приложения.
 
-<!-- English source: README.md at 4e62d3322d792691094f22c251f9e39a3675c6b3 (blob 198507658bed67e81cb74b4a476c3624cbfee861). -->
+<!-- English source: README.md at 4e62d3322d79 (blob 198507658bed). -->
 
 ![Agent Workboard — Узнайте, кто отвечает за следующий шаг.](assets/masthead.svg)
 
@@ -73,23 +73,11 @@ Workboard — самостоятельно размещаемая доска з�
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
+Повторите ту же команду, чтобы обновить существующий CLI в `~/.soulsteads/bin`. Текущая конфигурация сохраняется; остановленная служба не запускается.
+
+[v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): Поддерживаемые сборки позволяют создать первую учетную запись с именем и паролем; в руководстве описан способ через приватный терминал для SSH.
+
 Команда устанавливает последнюю опубликованную стабильную версию CLI, не создавая базу данных и не запуская службу. При необходимости выполните указания для PATH, выведенные в терминале. [Откройте доску с помощью установленной CLI](docs/operations.md#start-an-installed-release).
-
-**Запустите пользовательскую службу в Linux** из обычного сеанса входа systemd. Сначала следуйте указаниям для PATH, которые выводит установщик, чтобы настройка использовала установленную сборку. Так доска продолжит работать после закрытия терминала:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
-```
-
-Сохраните в приватном месте ключ, который показывается только один раз при первоначальной настройке. Откройте указанный локальный адрес, войдите с **Workboard key** и добавьте первое issue. [Останавливайте или перезапускайте службу](docs/operations.md#systemd-service-installation) без потери доски. Модель, отдельный сервер базы данных и другие сервисы Soulsteads не требуются.
-
-**Альтернативно запустите в foreground-режиме:** в Linux x86-64 приведённая команда использует установленную CLI или загружает совместимый выпуск. На поддерживаемых платформах также можно [запустить установленную CLI напрямую](docs/operations.md#start-an-installed-release).
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
-```
-
-Оставьте этот терминал открытым, пока пользуетесь Workboard. Нажмите Ctrl+C для остановки; база данных и ключ сохранятся, а та же команда снова откроет доску.
 
 [Нативные выпуски](docs/native-releases.md) · [Docker или Podman](docs/containers.md)
 
