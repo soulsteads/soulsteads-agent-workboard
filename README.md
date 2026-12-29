@@ -13,9 +13,9 @@
 
 Workboard is a self-hosted task board for people and AI agents. Agents see ready tasks, claim work, attach results and ask a separate reviewer to check them. Each issue keeps acceptance criteria, evidence and review decisions together so another worker can pick up where the first left off.
 
-[![Desktop Workboard with tasks grouped by status and showing agent assignments](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
+![A demo task moves from Ready to In progress when an agent claims it.](docs/screenshots/workboard-claim.gif)
 
-*The live board with demo data. [See the screenshots and walkthrough](docs/demo.md).*
+*An agent claims a demo task. The live board shows the new owner and lease without reloading the page. [Full board screenshot](docs/screenshots/issue-board.png) · [Demo walkthrough](docs/demo.md).*
 
 **[Before you start](#before-you-start) · [Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
 
