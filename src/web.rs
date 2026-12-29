@@ -881,17 +881,17 @@ pub async fn serve_with_settings_ui(
             error
         }
     })?;
-    serve_bound(
-        store,
-        listener,
-        accounts,
-        proxy_origin,
-        dev_allow_http_loopback,
-        local_settings,
-        None,
-        web_ui,
-    )
-    .await
+    let human = accounts
+        .map(|accounts| {
+            human::Human::new(
+                accounts,
+                listener.local_addr()?,
+                proxy_origin,
+                dev_allow_http_loopback,
+            )
+        })
+        .transpose()?;
+    serve_bound(store, listener, human, local_settings, web_ui).await
 }
 
 /// Serve a newly created local board and a fresh owner account store.
@@ -945,17 +945,8 @@ pub async fn serve_fresh_local(
             }),
         )
     };
-    serve_bound(
-        store,
-        listener,
-        Some(accounts),
-        None,
-        true,
-        (installation, false),
-        registration,
-        true,
-    )
-    .await
+    let human = human::Human::new(accounts, address, None, true)?.with_registration(registration);
+    serve_bound(store, listener, Some(human), (installation, false), true).await
 }
 
 fn open_local_setup(path: &std::path::Path) {
@@ -975,24 +966,10 @@ fn open_local_setup(path: &std::path::Path) {
 async fn serve_bound(
     store: Store,
     listener: tokio::net::TcpListener,
-    accounts: Option<Accounts>,
-    proxy_origin: Option<String>,
-    dev_allow_http_loopback: bool,
+    human: Option<human::Human>,
     local_settings: (Option<crate::settings::Installation>, bool),
-    registration: Option<FreshOwnerSetup>,
     web_ui: bool,
 ) -> std::io::Result<()> {
-    let human = accounts
-        .map(|accounts| {
-            human::Human::new(
-                accounts,
-                listener.local_addr()?,
-                proxy_origin,
-                dev_allow_http_loopback,
-            )
-        })
-        .transpose()?
-        .map(|human| human.with_registration(registration));
     eprintln!(
         "Agent Workboard · http://{} · {}",
         listener.local_addr()?,
