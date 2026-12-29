@@ -530,6 +530,7 @@ confirm_service() (
   IFS= read -r reply <&3 || return 1
   case "$reply" in
     ''|[yY]|[yY][eE][sS]) return 0 ;;
+    [nN]|[nN][oO]) return 2 ;; # Explicit decline, distinct from no terminal or EOF.
     *) return 1 ;;
   esac
 )
@@ -574,10 +575,15 @@ workboard_after_release() {
     fi
     if [[ $status == installed && $binary == "$HOME/.soulsteads/bin/soulsteads-workboard" &&
           ! -e $db && ! -L $db && -z ${WORKBOARD_DB:-} && -z ${CI:-} &&
-          $(uname -s) == Linux ]] && systemctl --user show-environment >/dev/null 2>&1 &&
-        confirm_service 'Install and start the Workboard user service?' 1; then
-        WORKBOARD_BIN="$binary" workboard_bootstrap --install-service </dev/tty >/dev/tty || return 1
-        return
+          $(uname -s) == Linux ]] && systemctl --user show-environment >/dev/null 2>&1; then
+        if confirm_service 'Start the Workboard user service? Choose n to run in this terminal.' 1; then
+            WORKBOARD_BIN="$binary" workboard_bootstrap --install-service </dev/tty >/dev/tty || return 1
+            return
+        elif [[ $? == 2 ]]; then
+            # Start only after the verified publication has released its lock.
+            : > "$scratch/workboard-foreground"
+            return
+        fi
     fi
     # Keep explicit bootstrap guidance for custom settings and headless use.
     setup_help=$("$binary" setup --help 2>/dev/null) || setup_help=
@@ -1137,6 +1143,14 @@ else
 fi
 }
 # END PLATFORM GENERATED RELEASE INSTALLER
+if [[ -f $work/workboard-foreground ]]; then
+    binary="$bin_dir/soulsteads-workboard"
+    if "$binary" setup --help 2>/dev/null | grep -E '^[[:space:]]+--foreground([[:space:]]|$)' >/dev/null; then
+        "$binary" setup --foreground </dev/tty >/dev/tty
+    else
+        WORKBOARD_BIN="$binary" workboard_bootstrap --start </dev/tty >/dev/tty
+    fi
+fi
 )
 
 # Keep every executable invocation inside this final complete compound block.
