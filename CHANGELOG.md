@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.1
+
+Changes since [v0.6.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.6.0).
+
+### Fixed
+
+- Restore macOS Intel and Apple Silicon archive packaging using the exact upstream license notice and provenance for the pinned Apple framework dependencies. Strict package verification remains in place.
+- When the optional Linux desktop client cannot launch, show the local browser address only after the listener identifies itself as Workboard.
+
+### Changed
+
+- Rerun the same Bash install command to update the verified CLI without recreating a board or account. Identical releases are a no-op. For a matching running Linux user service, ask before restarting; stopped services stay stopped. Fresh interactive Linux installs can choose a user service or foreground setup.
+- Select the latest stable release, an exact published version, or a locked build of official main. Explicit prereleases can install an available verified platform archive while other builds are pending; stable installs still require a complete release manifest.
+- Refresh quickstart instructions and translated READMEs, including a demo of an agent claiming a task. Use lightweight Linux pull-request checks and manually trigger full native release qualification.
+
 ## 0.6.0
 
 Changes since [v0.5.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.5.0).
