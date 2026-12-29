@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -211,6 +212,25 @@ class ReleaseAssets(unittest.TestCase):
         self.assertIn("release:", trigger)
         builder = (ROOT / "scripts/build-macos-bundle.sh").read_text()
         self.assertIn("--bin soulsteads-workboard", builder)
+
+    @unittest.skipUnless((ROOT / ".github/workflows/release.yml").is_file(), "requires the source checkout workflow")
+    def test_manual_release_collects_all_native_platforms_before_published_verification(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):$", trigger), ["workflow_dispatch", "release"])
+        self.assertIn("    types: [published]", trigger)
+        build = workflow.split("\n  build:\n", 1)[1].split("\n  collect:\n", 1)[0]
+        self.assertCountEqual(
+            re.findall(r"platform: ([a-z0-9_-]+),", build),
+            ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-arm64"],
+        )
+        collect, verify = workflow.split("\n  collect:\n", 1)[1].split("\n  verify-published:\n", 1)
+        self.assertIn("    needs: build", collect)
+        self.assertIn("scripts/release-manifest.py collect", collect)
+        manifest = runpy.run_path(str(ROOT / "scripts/release-manifest.py"))
+        self.assertEqual(len(manifest["expected_names"]("v1.2.3")), 6)
+        self.assertIn("    if: github.event_name == 'release' && github.event.action == 'published'", verify)
+        self.assertIn("scripts/release-manifest.py verify-published", verify)
 
 
 # The official 0.3.2 crate archives have no standalone license file, and
