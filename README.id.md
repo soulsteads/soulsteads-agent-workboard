@@ -4,7 +4,7 @@
 
 Halaman ini adalah terjemahan lengkap README berbahasa Inggris; [versi Inggris](README.md) adalah acuan. Terjemahan tidak mengubah antarmuka atau perintah aplikasi.
 
-<!-- English source: README.md at 4e62d3322d792691094f22c251f9e39a3675c6b3 (blob 198507658bed67e81cb74b4a476c3624cbfee861). -->
+<!-- English source: README.md at 4e62d3322d79 (blob 198507658bed). -->
 
 ![Agent Workboard — Lihat siapa yang bertanggung jawab atas langkah berikutnya.](assets/masthead.svg)
 
@@ -78,22 +78,6 @@ Jalankan kembali perintah yang sama untuk memperbarui CLI di `~/.soulsteads/bin`
 [v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): Build yang mendukung menyediakan penyiapan pemilik pertama dengan nama pengguna dan kata sandi; panduan menjelaskan jalur terminal privat untuk SSH.
 
 Perintah ini memasang versi stabil CLI terbaru yang telah dirilis, tanpa membuat basis data atau memulai layanan. Ikuti petunjuk PATH yang dicetak jika diperlukan. [Buka papan Anda dengan CLI yang terpasang](docs/operations.md#start-an-installed-release).
-
-**Mulai layanan per pengguna di Linux** dari sesi login systemd biasa Anda. Ikuti terlebih dahulu petunjuk PATH yang dicetak oleh pemasang agar penyiapan menggunakan build terpasang. Dengan demikian, papan tetap berjalan saat terminal ditutup:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
-```
-
-Simpan secara privat kunci yang hanya ditampilkan sekali saat penyiapan awal. Buka alamat lokal yang dicetak, masuk dengan **Workboard key**, lalu tambahkan issue pertama Anda. [Hentikan atau mulai ulang layanan](docs/operations.md#systemd-service-installation) tanpa kehilangan papan Anda. Tidak perlu model, server basis data terpisah, atau layanan Soulsteads lain.
-
-**Jalankan di latar depan sebagai gantinya:** di Linux x86-64, pintasan di bawah menggunakan CLI yang terpasang atau mengunduh rilis yang kompatibel. Anda juga dapat [langsung memulai CLI terpasang](docs/operations.md#start-an-installed-release) pada platform yang didukung.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
-```
-
-Biarkan terminal tetap terbuka selama menggunakan Workboard. Tekan Ctrl+C untuk berhenti; basis data dan kunci tetap tersimpan, dan perintah yang sama akan membuka papan Anda kembali.
 
 [Rilis native](docs/native-releases.md) · [Docker atau Podman](docs/containers.md)
 

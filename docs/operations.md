@@ -604,8 +604,8 @@ any local proxy and saved links.
 The [README quickstart](../README.md#quickstart) installs the published CLI.
 On a fresh Linux install with a private terminal and systemd user session,
 press Enter to create a local board and start its service. Headless and macOS
-installs print the next command. To install a service later, save the installer
-and run it locally.
+installs print the next command. To install a service later, run this command
+from a checkout of the repository.
 
 ```bash
 bash install.sh --install-service
@@ -689,7 +689,7 @@ With the default target directory, the binary is
 A different existing file is refused rather than overwritten. Use
 `./build.sh --help` for options.
 
-The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541553e01b439a13b464e6fe24d865a) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
+The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde0773…`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
 
 ### Start an installed release
 
@@ -1084,3 +1084,5 @@ Existing `done` records remain historical after upgrade; missing submission/revi
 fields deserialize as absent. They are not retroactively represented as reviewed.
 New closures require the gate. Back up the stopped SQLite database before upgrading;
 restore the backup with the previous binary if rollback is necessary.
+
+[Full verification digests](../verification-digests.tsv) are indexed by the prefixes shown here.
