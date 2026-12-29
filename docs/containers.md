@@ -59,12 +59,19 @@ curl -fsS http://127.0.0.1:7878/ -o /dev/null
 
 The wildcard bind is confined to the container's network; the published host
 port is loopback-only. Keep the container on a network with only trusted peers.
-The dashboard and API require a scoped worker key for data access. Follow the
-[key step](demo.md#3-issue-a-key-and-open-the-dashboard), using `wb run` in
-place of `soulsteads-workboard run` and the worker ID you registered. Handle the one-time
-key output privately. Open <http://127.0.0.1:7878/> and use the key to inspect
-the intended board. Use HTTPS with a trusted reverse proxy beyond localhost;
-do not publish the raw API to the network.
+The dashboard and API require a scoped worker key for data access. Issue one for
+the `agent` registered above, in a private terminal:
+
+```sh
+wb run '{"op":"api_key_create","agent":"agent","label":"Browser workstation"}'
+```
+
+The `api_key` is shown once; keep it private. Open <http://127.0.0.1:7878/>,
+connect with that key, and choose project `WB`. On the empty board select
+**Create issue**, enter a title and save; open the resulting issue to verify its
+ID and details. The [demo](demo.md#3-issue-a-key-and-open-the-dashboard)
+continues with additional board actions. Use HTTPS with a trusted reverse proxy
+beyond localhost; do not publish the raw API to the network.
 
 Filesystem access to the volume is trusted operator access. Remote agents
 should use the [authenticated HTTP API](board-reference.md#http-api), not a copy of
