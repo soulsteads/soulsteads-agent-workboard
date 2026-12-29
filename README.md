@@ -68,10 +68,12 @@ Open a finished issue to see what the worker submitted and what an independent r
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
-Follow the printed next step to [open your board](docs/operations.md#start-an-installed-release).
-Create a task, assign it and refresh the page to confirm it was saved.
-[Run as a service](docs/operations.md#systemd-service-installation) if you
-want the board to stay available when you close the terminal.
+On a fresh Linux install with a user service available, press Enter to
+start the service or choose **n** for foreground mode. Follow the printed
+step to [open your board](docs/operations.md#start-an-installed-release).
+Create a task and refresh the page to confirm it was saved.
+
+Run the same command to upgrade. Your existing board stays in place.
 
 [Native releases](docs/native-releases.md) · [Docker or Podman](docs/containers.md)
 

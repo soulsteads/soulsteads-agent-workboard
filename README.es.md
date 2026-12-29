@@ -73,6 +73,10 @@ Abre una incidencia terminada para ver lo que presentó el agente y lo que regis
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
+Vuelve a ejecutar el mismo comando para actualizar la CLI de `~/.soulsteads/bin`. Se conserva la configuración existente y no se inicia un servicio detenido.
+
+[v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): Las versiones compatibles permiten configurar el primer usuario con nombre de usuario y contraseña; la guía explica la opción de terminal privada para SSH.
+
 Esto instala la última versión estable publicada de la CLI, sin crear una base de datos ni iniciar un servicio. Sigue las instrucciones de PATH que se impriman si es necesario. [Abre tu tablero con la CLI instalada](docs/operations.md#start-an-installed-release).
 
 [Releases nativos](docs/native-releases.md) · [Docker o Podman](docs/containers.md)
