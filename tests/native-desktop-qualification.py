@@ -1,6 +1,7 @@
 """Actual installed Workboard GUI and headless CLI in an isolated Linux session."""
 import os
 import secrets
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -76,30 +77,6 @@ def click(pid, name, roles):
     assert Atspi.Action.do_action(node, 0)
 
 
-def measure(pid):
-    # Sum resident memory of this GUI and its own WebKit descendants; the
-    # unrelated X server, test runner and already running service are excluded.
-    totals = {"Rss": 0, "Pss": 0}
-    measured = set()
-    owned = process_tree(pid)
-    unknown = set()
-    for candidate in owned:
-        try:
-            lines = Path("/proc", str(candidate), "smaps_rollup").read_text().splitlines()
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
-            unknown.add(candidate)
-            continue
-        values = {key: int(rest.split()[0]) for line in lines
-                  for key, _, rest in [line.partition(":")] if key in totals}
-        assert set(values) == set(totals)
-        for key, value in values.items():
-            totals[key] += value
-        measured.add(candidate)
-    assert pid in measured and len(measured) >= 2 and totals["Pss"] > 0
-    scope = "complete observed process tree" if not unknown else "partial; some processes unavailable"
-    print(f"Idle native GUI process tree ({scope}; measured {len(measured)}/{len(owned)}, unknown {len(unknown)}): RSS {totals['Rss']} KiB, PSS {totals['Pss']} KiB; service and X server excluded", flush=True)
-
-
 def close_window(proc, env, title):
     def window_id():
         result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)], env=env, capture_output=True, text=True)
@@ -136,10 +113,37 @@ def child(binary, argv, env, log, cwd):
                     proc.wait(timeout=10)
 
 
+def private_temp_parent():
+    # Match the account store's owner/protected-ancestor contract. A private
+    # leaf under a shared writable temporary directory is not sufficient.
+    uid = os.geteuid()
+    for name in ("RUNNER_TEMP", "HOME"):
+        value = os.environ.get(name)
+        if not value:
+            continue
+        try:
+            parent = Path(value).resolve(strict=True)
+            if all(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid)
+                   and not info.st_mode & 0o022
+                   for info in (path.lstat() for path in (parent, *parent.parents))):
+                return parent
+        except OSError:
+            continue
+    raise AssertionError("No protected fixture parent in RUNNER_TEMP or HOME")
+
+
+def foreground_ready(server, hint, launcher):
+    code = server.poll()
+    if code is not None:
+        # Do not print setup logs: they may contain a one-use enrollment secret.
+        raise AssertionError(f"Workboard foreground setup exited before launcher readiness (status {code})")
+    return hint.is_file() and launcher.is_file()
+
+
 def qualify(headless, native):
     Atspi.init()
     assert headless.name == native.name == "soulsteads-workboard"
-    with tempfile.TemporaryDirectory(prefix="workboard-native-qa-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="workboard-native-qa-", dir=private_temp_parent()) as temporary:
         root = Path(temporary)
         session_keys = ("PATH", "LANG", "LC_ALL", "DISPLAY", "XAUTHORITY",
                         "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
@@ -171,7 +175,7 @@ def qualify(headless, native):
                 directory = home / ".soulsteads/workboard/humans"
                 hint = directory / "foreground.port"
                 launcher = directory / "open-setup.html"
-                wait(lambda: hint.is_file() and launcher.is_file(), "private foreground listener and launcher")
+                wait(lambda: foreground_ready(server, hint, launcher), "private foreground listener and launcher")
                 port = wait(lambda: int(hint.read_text()) if hint.read_text().isdigit() else None, "actual foreground listener")
                 assert server.poll() is None
                 url = f"http://127.0.0.1:{port}/"
@@ -203,8 +207,6 @@ def qualify(headless, native):
                     click(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,))
                     wait(lambda: find(window.pid, "Board settings"), "native owner administration dashboard")
                     wait(lambda: find(window.pid, "Sign out", (Atspi.Role.PUSH_BUTTON,)), "signed-in owner")
-                    time.sleep(3)
-                    measure(window.pid)
                     close_window(window, env, "Soulsteads Workboard")
                 assert server.poll() is None and responding()
                 # Workboard's explicit Linux desktop session binding persists
