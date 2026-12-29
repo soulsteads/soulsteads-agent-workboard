@@ -81,6 +81,8 @@ jobs:
           uv run --locked scripts/validate_web.py target/debug/soulsteads-workboard --human-only --install-browser --with-deps
 
   macos-archive-qualification:
+    # Skip before runner allocation on automatic events; manual branch qualification only.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 45
     permissions:

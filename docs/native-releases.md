@@ -27,9 +27,15 @@ No compiled package starts a service. Use a separate SQLite database for evaluat
 
 ## How releases are verified
 
-The native release workflow tests the four hosted platforms and both Debian
-installs with a synthetic database. Dispatch it on main with the exact tested
-main commit SHA to produce the six payloads and SHA256SUMS. Stage that
+PRs automatically qualify the two Linux native package lanes, including both
+Debian packages. These Linux preview artifacts are not a complete release.
+The ordinary **CI** workflow's macOS archive check runs only when manually
+dispatched on the intended candidate ref, without creating release assets.
+
+The [native release workflow](../.github/workflows/release.yml) tests all four
+hosted platforms and both Debian installs with a synthetic database only when
+manually dispatched on main with the exact tested main commit SHA. Its full
+collector produces the six payloads and SHA256SUMS only on that manual run. Stage that
 verified artifact set on the intended GitHub draft before publishing. The
 published-event job verifies the tagged commit and asset digests, with read-only
 permissions. Native publication is separate from container qualification.

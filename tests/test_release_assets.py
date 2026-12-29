@@ -1,6 +1,7 @@
 """Exercise the exact artifact manifest code with local files and read-only stubs."""
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -194,8 +195,34 @@ class ReleaseAssets(unittest.TestCase):
     @unittest.skipUnless((ROOT / ".github/workflows/release.yml").is_file(), "requires the source checkout workflow")
     def test_actions_build_native_packages_and_verify_release_read_only(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        for runner in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15"):
-            self.assertIn(f"runner: {runner},", workflow)
+        # Interpret the two literal JSON alternatives selected by the event
+        # before matrix expansion. Preserve every original native host/target
+        # tuple, but a PR must not schedule either macOS job or a full collector.
+        match = re.search(r"(?m)^        include: >-\n          \$\{\{ fromJSON\(github\.event_name == 'workflow_dispatch'\n          && '([^']+)'\n          \|\| '([^']+)'\) \}\}$", workflow)
+        self.assertIsNotNone(match)
+        manual, automatic = map(json.loads, match.groups())
+        expected = [
+            dict(platform="linux-x86_64", runner="ubuntu-24.04", kernel="Linux", machine="x86_64", target="x86_64-unknown-linux-gnu", arch="amd64"),
+            dict(platform="linux-aarch64", runner="ubuntu-24.04-arm", kernel="Linux", machine="aarch64", target="aarch64-unknown-linux-gnu", arch="arm64"),
+            dict(platform="macos-x86_64", runner="macos-15-intel", kernel="Darwin", machine="x86_64", target="x86_64-apple-darwin"),
+            dict(platform="macos-arm64", runner="macos-15", kernel="Darwin", machine="arm64", target="aarch64-apple-darwin"),
+        ]
+        self.assertEqual(manual, expected)
+        self.assertEqual(automatic, expected[:2])
+        build = workflow.split("\n  build:\n", 1)[1].split("\n  collect:\n", 1)[0]
+        collect = workflow.split("\n  collect:\n", 1)[1].split("\n  verify-published:\n", 1)[0]
+        verify = workflow.split("\n  verify-published:\n", 1)[1]
+        self.assertIn("if: github.event_name != 'release'", build)
+        self.assertIn("[[ \"$GITHUB_REF\" == refs/heads/main && \"$EXPECTED_SHA\" == \"$actual\" ]]", build)
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", collect)
+        self.assertIn("needs: build", collect)
+        self.assertIn("python3 -B scripts/release-manifest.py collect", collect)
+        self.assertIn("if: github.event_name == 'release' && github.event.action == 'published'", verify)
+        self.assertIn("runs-on: ubuntu-24.04", verify)
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        mac = ci.split("\n  macos-archive-qualification:\n", 1)[1].split("\n  published-bash-installer:\n", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", mac)
+        self.assertIn("runs-on: macos-15", mac)
         self.assertIn("scripts/build-linux-bundle.sh", workflow)
         self.assertIn("scripts/build-macos-bundle.sh", workflow)
         self.assertIn("scripts/package-deb.py", workflow)
