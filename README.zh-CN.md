@@ -4,7 +4,7 @@
 
 本页是英文 README 的完整译文；[英文版](README.md)为准。文档已翻译，应用界面和命令不变。
 
-<!-- English source: README.md at 4e62d3322d792691094f22c251f9e39a3675c6b3 (blob 198507658bed67e81cb74b4a476c3624cbfee861). -->
+<!-- English source: README.md at 4e62d3322d79 (blob 198507658bed). -->
 
 ![Agent Workboard — 清楚知道谁负责下一步。](assets/masthead.svg)
 
@@ -73,23 +73,11 @@ Workboard 是面向人员和 AI 智能体的自托管任务看板。智能体可
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash
 ```
 
+再次运行同一命令即可更新 `~/.soulsteads/bin` 中已有的 CLI。现有配置会保留，不会启动已停止的服务。
+
+[v0.6.0](docs/operations.md#prepare-a-separate-private-account-store): 支持该功能的版本可使用用户名和密码创建首个账户；指南说明通过 SSH 使用私密终端完成设置的方法。
+
 此命令安装最新发布的稳定版 CLI，不创建数据库，也不启动服务。如果需要，请按输出的 PATH 说明操作。[使用已安装的 CLI 打开看板](docs/operations.md#start-an-installed-release)。
-
-**在 Linux 上启动用户级服务**，请从正常的 systemd 登录会话中操作。先遵循安装程序输出的 PATH 说明，让设置使用你已经安装的构建。这样关闭终端后，看板仍会继续运行：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
-```
-
-请妥善保管初次设置时仅显示一次的密钥。打开输出的本地地址，使用 **Workboard key** 登录并添加第一个议题。[停止或重启服务](docs/operations.md#systemd-service-installation)不会丢失看板。无需模型、单独的数据库服务器或其他 Soulsteads 服务。
-
-**改为前台运行：** 在 Linux x86-64 上，以下快捷方式使用已安装的 CLI，或下载兼容的发行版。你也可以在受支持的平台上 [直接启动已安装的 CLI](docs/operations.md#start-an-installed-release)。
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start
-```
-
-使用 Workboard 时请保持该终端打开。按 Ctrl+C 停止；数据库和密钥会保留，运行同一命令即可重新打开看板。
 
 [原生发行版](docs/native-releases.md) · [Docker 或 Podman](docs/containers.md)
 
