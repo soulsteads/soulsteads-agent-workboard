@@ -417,6 +417,13 @@ data. Existing agent, `wbv_`, and `wba_` key behavior is unchanged.
 
 #### Prepare a separate private account store
 
+For v0.6.0 and supporting builds, this is the host-owner setup path for SSH
+or a headless installation that should not ask the browser user to type an
+enrollment code. After creating the account, start the listener with its
+reviewed configuration (HTTPS for remote access) and sign in using the
+username and password. This does not remove API keys or grant new remote
+setup authority. Older v0.5.0 builds lack the named-account command.
+
 Run bootstrap locally as the same OS user that will run Workboard. Use a new
 absolute, owner-only `0700` directory with no symlink or group/other-writable
 ancestors. Do not point it at a shared `/tmp` path or the board database itself.
@@ -594,13 +601,14 @@ any local proxy and saved links.
 
 ## Quickstart options
 
-The [README quickstart](../README.md#quickstart) installs the published CLI
-and shows how to start a user service from a regular Linux systemd login.
-On Linux x86-64, this shortcut also downloads a compatible release if a
-supported executable is not installed:
+The [README quickstart](../README.md#quickstart) installs the published CLI.
+On a fresh Linux install with a private terminal and systemd user session,
+press Enter to create a local board and start its service. Headless and macOS
+installs print the next command. To install a service later, run this command
+from a checkout of the repository.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
+bash install.sh --install-service
 ```
 
 The installer verifies that the Workboard process owns its localhost
@@ -639,7 +647,15 @@ entrypoint. Use `--dry-run` to preview a release or source selection and
 `bash install.sh --plan` to see the setup plan without changing anything.
 The release installer verifies the official GitHub release's complete checksum
 manifest and selected executable identity before publication. It does not
-silently fall back to source or replace a different installed executable.
+silently fall back to source. Rerun the plain installer to update the canonical
+CLI, or select an exact released version. It replaces the verified executable
+atomically without retaining an old copy; an identical release is a no-op. No
+board setup is rerun. Linux restarts only a matching running direct user service
+and verifies that it loaded the new executable. A stopped service is never
+started; private Linuxbrew, system, other-path and macOS services remain under
+their existing lifecycle controls. A custom destination or `--source` retains
+its no-clobber behavior. An older release is only a binary rollback, not a
+rollback of the database.
 Source mode requires the usual build prerequisites (Rust/Cargo, Python 3 for
 the explicit staged install, Git and the documented platform build tools). To review
 before running, download `install.sh` from a specific commit you trust, read
@@ -673,7 +689,7 @@ With the default target directory, the binary is
 A different existing file is refused rather than overwritten. Use
 `./build.sh --help` for options.
 
-The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541553e01b439a13b464e6fe24d865a) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde07738eebe58d3f11fbcb55e620de1c2619c4439c6dd1fc27977f0f2e`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
+The [shared build helper](https://github.com/soulsteads/soulsteads-platform/tree/cc6410ff3541) is a separately pinned source snapshot (manifest SHA-256 `3acb9dde0773…`). Verify its committed files with `(cd vendor && shasum -a 256 -c soulsteads-build.sha256)`. No Platform submodule fetch is needed for this build entrypoint; the existing runtime Platform pin remains unchanged.
 
 ### Start an installed release
 
@@ -1077,3 +1093,5 @@ and the Manager browser launcher while keeping the authenticated `/api` routes
 available on the same listener. `true` or `1` enables the default; invalid values
 are rejected. The flag takes precedence over the environment. This setting applies
 to `web`, not the explicitly interactive `setup --foreground` flow.
+
+[Full verification digests](../verification-digests.tsv) are indexed by the prefixes shown here.
