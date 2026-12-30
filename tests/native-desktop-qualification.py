@@ -342,8 +342,13 @@ def qualify(headless, native):
                     wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "owner logout")
                     close_window(window, env, "Soulsteads Workboard")
                 with child(native, ["app", "--port", str(port)], env, root / "signed-out.log", home) as window:
+                    wait(lambda: find(window.pid, "Sign in with a local account", (Atspi.Role.LINK,)), "signed-out root offers local-account sign-in")
+                    assert not find(window.pid, "Board settings")
+                    assert not find(window.pid, "Sign out")
+                    click(window.pid, "Sign in with a local account", (Atspi.Role.LINK,))
                     wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "same profile remains signed out")
                     assert not find(window.pid, "Board settings")
+                    assert not find(window.pid, "Sign out")
                     close_window(window, env, "Soulsteads Workboard")
                 assert server.poll() is None and responding() and not sentinel.exists()
                 print("Native Workboard enrolled a disposable owner, opened the owner dashboard, closed normally, recovered the same profile, signed out and stayed signed out; original foreground server remained running.", flush=True)
