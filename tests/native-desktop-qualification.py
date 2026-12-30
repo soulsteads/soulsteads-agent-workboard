@@ -154,8 +154,12 @@ def qualify(headless, native):
             path.mkdir(mode=0o700)
             env[key] = str(path)
         home = Path(env["HOME"])
-        legacy = home / ".soulsteads/bin/soulsteads-workboard-desktop"
-        legacy.parent.mkdir(mode=0o700, parents=True)
+        suite = home / ".soulsteads"
+        suite.mkdir(mode=0o700)
+        legacy = suite / "bin/soulsteads-workboard-desktop"
+        legacy.parent.mkdir(mode=0o700)
+        assert stat.S_IMODE(suite.stat().st_mode) == 0o700
+        assert stat.S_IMODE(legacy.parent.stat().st_mode) == 0o700
         sentinel = home / "legacy-app-executed"
         legacy.write_text('#!/bin/sh\n/usr/bin/touch "$HOME/legacy-app-executed"\nexit 99\n')
         legacy.chmod(0o700)
