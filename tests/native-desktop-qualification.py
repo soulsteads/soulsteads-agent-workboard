@@ -1,6 +1,7 @@
 """Actual installed Workboard GUI and headless CLI in an isolated Linux session."""
 import os
 import secrets
+import signal
 import stat
 from pathlib import Path
 import subprocess
@@ -53,23 +54,57 @@ def process_tree(pid):
     return owned
 
 
-def find(pid, text, roles=None):
+def editable_name_matches(node, text, owned):
+    if node.get_name() == text:
+        return True
+    for relation in node.get_relation_set():
+        if relation.get_relation_type() != Atspi.RelationType.LABELLED_BY:
+            continue
+        for index in range(relation.get_n_targets()):
+            label = relation.get_target(index)
+            if (label is not None and label.get_process_id() in owned
+                    and label.get_name() == text
+                    and label.get_state_set().contains(Atspi.StateType.SHOWING)):
+                return True
+    return False
+
+
+def find(pid, text, roles=None, *, editable=False):
     owned = process_tree(pid)
     desktop = Atspi.get_desktop(0)
+    matches = []
     for index in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(index)
         if app is None or app.get_process_id() not in owned:
             continue
         for node in nodes(app):
-            if (node.get_name() == text and (roles is None or node.get_role() in roles)
-                    and node.get_state_set().contains(Atspi.StateType.SHOWING)):
+            if roles is not None and node.get_role() not in roles:
+                continue
+            states = node.get_state_set()
+            if not states.contains(Atspi.StateType.SHOWING):
+                continue
+            if editable:
+                # WebKit may expose the visible label as a TEXT object too.
+                # Only a real editable field with this exact name or its
+                # explicit label association is eligible.
+                if (states.contains(Atspi.StateType.EDITABLE)
+                        and "EditableText" in node.get_interfaces()
+                        and editable_name_matches(node, text, owned)):
+                    matches.append(node)
+            elif node.get_name() == text:
                 return node
-    return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def fill(pid, name, value):
-    node = wait(lambda: find(pid, name, (Atspi.Role.ENTRY, Atspi.Role.TEXT, Atspi.Role.PASSWORD_TEXT)), name)
-    assert Atspi.EditableText.set_text_contents(node, value)
+    roles = ((Atspi.Role.PASSWORD_TEXT,) if name == "Password" else
+             (Atspi.Role.ENTRY, Atspi.Role.TEXT))
+
+    def enter():
+        node = find(pid, name, roles, editable=True)
+        return node is not None and Atspi.EditableText.set_text_contents(node, value)
+
+    wait(enter, f"unique editable {name} field")
 
 
 def click(pid, name, roles):
@@ -97,20 +132,50 @@ def window_manager_ready(env):
     return result.returncode == 0 and "window id #" in result.stdout
 
 
+def stop_owned_group(proc):
+    # Every child below starts a new private session; signal only that
+    # fixture's process group, including WebKit children left after its exit.
+    def group_exists():
+        proc.poll()
+        try:
+            os.killpg(proc.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if not group_exists():
+            return
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if not group_exists():
+                return
+            time.sleep(0.1)
+    raise AssertionError("Owned fixture process group did not exit before cleanup")
+
+
 @contextmanager
 def child(binary, argv, env, log, cwd):
     with log.open("wb") as output:
-        proc = subprocess.Popen([str(binary), *argv], env=env, cwd=cwd, stdout=output, stderr=output)
+        proc = subprocess.Popen([str(binary), *argv], env=env, cwd=cwd,
+                                stdout=output, stderr=output, start_new_session=True)
+        failure = None
         try:
             yield proc
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=10)
+            try:
+                stop_owned_group(proc)
+            except (AssertionError, OSError) as error:
+                if failure is None:
+                    raise
+                failure.add_note(f"Owned fixture cleanup also failed: {type(error).__name__}")
 
 
 def private_temp_parent():
