@@ -1085,4 +1085,13 @@ fields deserialize as absent. They are not retroactively represented as reviewed
 New closures require the gate. Back up the stopped SQLite database before upgrading;
 restore the backup with the previous binary if rollback is necessary.
 
+### Running without browser pages
+
+The `web` command serves the dashboard by default. Add `--no-web-ui` or set
+`SOULSTEADS_WEB_UI=false` (also accepted: `0`) to disable browser pages, assets,
+and the Manager browser launcher while keeping the authenticated `/api` routes
+available on the same listener. `true` or `1` enables the default; invalid values
+are rejected. The flag takes precedence over the environment. This setting applies
+to `web`, not the explicitly interactive `setup --foreground` flow.
+
 [Full verification digests](../verification-digests.tsv) are indexed by the prefixes shown here.
