@@ -97,6 +97,9 @@ enum Mode {
         /// Read loopback listener settings from this JSON file.
         #[arg(long)]
         web_settings: Option<PathBuf>,
+        /// Disable browser pages and assets while retaining the authenticated HTTP API.
+        #[arg(long)]
+        no_web_ui: bool,
         /// Print the resolved address without opening the database or starting a server.
         #[arg(long)]
         print_listen: bool,
@@ -1098,6 +1101,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             listen,
             web_settings,
             print_listen: _,
+            no_web_ui,
             human_origin,
             human_dev_allow_http_loopback,
         } => {
@@ -1109,8 +1113,21 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                 .map(Accounts::open)
                 .transpose()
                 .map_err(io_error)?;
+            let web_ui = if no_web_ui {
+                false
+            } else {
+                match std::env::var("SOULSTEADS_WEB_UI").as_deref() {
+                    Ok("true" | "1") | Err(std::env::VarError::NotPresent) => true,
+                    Ok("false" | "0") => false,
+                    _ => {
+                        return Err(
+                            json!({"code":"invalid_input","message":"SOULSTEADS_WEB_UI must be true, false, 1, or 0"}),
+                        );
+                    }
+                }
+            };
             runtime
-                .block_on(web::serve_with_settings(
+                .block_on(web::serve_with_settings_ui(
                     store,
                     listen.unwrap_or(DEFAULT_WEB_LISTEN),
                     human,
@@ -1120,6 +1137,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                         agent_workboard::settings::Installation::new(&database).ok(),
                         web_settings.is_some(),
                     ),
+                    web_ui,
                 ))
                 .map_err(|e| json!({"code":"io","message":e.to_string()}))?;
         }
