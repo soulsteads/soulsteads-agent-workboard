@@ -151,6 +151,18 @@ def fill(pid, name, value, env):
     wait(entered, f"native input accepted for {name}", timeout=remaining())
 
 
+def expect_prefilled_username(pid, expected):
+    def prefilled():
+        node = find(pid, "Username", (Atspi.Role.ENTRY,), editable=True)
+        if node is None:
+            return False
+        node.clear_cache()
+        return (Atspi.Text.get_character_count(node) == len(expected)
+                and Atspi.Text.get_text(node, 0, -1) == expected)
+
+    wait(prefilled, "native sign-in username was prefilled after enrollment")
+
+
 def click(pid, name, roles):
     node = wait(lambda: find(pid, name, roles), name)
     assert Atspi.Action.do_action(node, 0)
@@ -315,7 +327,7 @@ def qualify(headless, native):
                     click(window.pid, "Create account", (Atspi.Role.PUSH_BUTTON,))
                     wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "native owner account created")
                     assert (directory / "accounts.sqlite3").is_file() and (directory / "accounts.sqlite3").stat().st_mode & 0o077 == 0
-                    fill(window.pid, "Username", "fixture-owner", env)
+                    expect_prefilled_username(window.pid, "fixture-owner")
                     fill(window.pid, "Password", password, env)
                     click(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,))
                     wait(lambda: find(window.pid, "Board settings"), "native owner administration dashboard")
