@@ -180,7 +180,8 @@ def close_window(proc, env, title):
     window = wait(window_id, "owned native window")
     subprocess.run(["xdotool", "windowactivate", "--sync", window], env=env, check=True, timeout=6)
     subprocess.run(["xdotool", "key", "alt+F4"], env=env, check=True, timeout=6)
-    assert proc.wait(timeout=15) == 0, "native close did not exit normally"
+    status = proc.wait(timeout=15)
+    assert status == 0, f"native close did not exit normally (status {status})"
 
 
 def window_manager_ready(env):
