@@ -84,11 +84,13 @@ def find(pid, text, roles=None, *, editable=False):
             if not states.contains(Atspi.StateType.SHOWING):
                 continue
             if editable:
-                # WebKit may expose the visible label as a TEXT object too.
-                # Only a real editable field with this exact name or its
-                # explicit label association is eligible.
-                if (states.contains(Atspi.StateType.EDITABLE)
-                        and "EditableText" in node.get_interfaces()
+                # WebKitGTK exposes editable text controls as Text and
+                # Component, not EditableText. A visible label alone is
+                # never eligible for focused keyboard input.
+                if (node.get_process_id() in owned
+                        and states.contains(Atspi.StateType.EDITABLE)
+                        and states.contains(Atspi.StateType.FOCUSABLE)
+                        and {"Component", "Text"}.issubset(node.get_interfaces())
                         and editable_name_matches(node, text, owned)):
                     matches.append(node)
             elif node.get_name() == text:
@@ -96,15 +98,57 @@ def find(pid, text, roles=None, *, editable=False):
     return matches[0] if len(matches) == 1 else None
 
 
-def fill(pid, name, value):
+def active_window_owned(pid, env):
+    # Read only the active X window's PID in the dedicated Xvfb session.
+    result = subprocess.run(["xdotool", "getactivewindow", "getwindowpid"],
+                            env=env, capture_output=True, text=True, timeout=2)
+    return result.returncode == 0 and result.stdout.strip() == str(pid)
+
+
+def fill(pid, name, value, env):
     roles = ((Atspi.Role.PASSWORD_TEXT,) if name == "Password" else
-             (Atspi.Role.ENTRY, Atspi.Role.TEXT))
+             (Atspi.Role.ENTRY,))
+    deadline = time.monotonic() + 25
 
-    def enter():
+    def remaining():
+        return max(0, deadline - time.monotonic())
+
+    def focused():
         node = find(pid, name, roles, editable=True)
-        return node is not None and Atspi.EditableText.set_text_contents(node, value)
+        if node is None or not Atspi.Component.grab_focus(node):
+            return None
+        node.clear_cache()
+        current = find(pid, name, roles, editable=True)
+        if (current is None or current != node or not active_window_owned(pid, env)
+                or current.get_process_id() not in process_tree(pid)):
+            return None
+        current.clear_cache()
+        return current if current.get_state_set().contains(Atspi.StateType.FOCUSED) else None
 
-    wait(enter, f"unique editable {name} field")
+    node = wait(focused, f"unique focused editable {name} field", timeout=remaining())
+    # Refuse a populated field, a changed accessibility target or a lost
+    # native window. Keyboard synthesis is global to this isolated X session.
+    assert Atspi.Text.get_character_count(node) == 0, "Expected an empty fixture field"
+    assert remaining() > 0 and active_window_owned(pid, env), "Native focus lost before keyboard input"
+    node.clear_cache()
+    assert (node.get_process_id() in process_tree(pid)
+            and node.get_state_set().contains(Atspi.StateType.FOCUSED)), "Fixture field focus lost"
+    try:
+        assert Atspi.generate_keyboard_event(0, value, Atspi.KeySynthType.STRING)
+    except GLib.Error:
+        raise AssertionError("Native keyboard input failed") from None
+
+    def entered():
+        current = find(pid, name, roles, editable=True)
+        if current is None or current != node:
+            return False
+        current.clear_cache()
+        if Atspi.Text.get_character_count(current) != len(value):
+            return False
+        # Password contents are never read; the real login below tests them.
+        return name == "Password" or Atspi.Text.get_text(current, 0, -1) == value
+
+    wait(entered, f"native input accepted for {name}", timeout=remaining())
 
 
 def click(pid, name, roles):
@@ -266,13 +310,13 @@ def qualify(headless, native):
                     assert Path(f"/proc/{window.pid}/exe").resolve() == native.resolve()
                     assert Path(f"/proc/{server.pid}/exe").resolve() == native.resolve()
                     assert not sentinel.exists()
-                    fill(window.pid, "Username", "fixture-owner")
-                    fill(window.pid, "Password", password)
+                    fill(window.pid, "Username", "fixture-owner", env)
+                    fill(window.pid, "Password", password, env)
                     click(window.pid, "Create account", (Atspi.Role.PUSH_BUTTON,))
                     wait(lambda: find(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,)), "native owner account created")
                     assert (directory / "accounts.sqlite3").is_file() and (directory / "accounts.sqlite3").stat().st_mode & 0o077 == 0
-                    fill(window.pid, "Username", "fixture-owner")
-                    fill(window.pid, "Password", password)
+                    fill(window.pid, "Username", "fixture-owner", env)
+                    fill(window.pid, "Password", password, env)
                     click(window.pid, "Sign in", (Atspi.Role.PUSH_BUTTON,))
                     wait(lambda: find(window.pid, "Board settings"), "native owner administration dashboard")
                     wait(lambda: find(window.pid, "Sign out", (Atspi.Role.PUSH_BUTTON,)), "signed-in owner")
