@@ -31,6 +31,10 @@ mod product_settings;
 #[path = "../web/platform-ui/strict_json.rs"]
 mod strict_json;
 pub mod accounts;
+#[rustfmt::skip]
+#[path = "../vendor/managed-sign-in/managed.rs"]
+#[allow(dead_code)] // This product handles its own session and response lifecycle.
+mod managed;
 pub mod mcp;
 pub mod model;
 pub mod query;

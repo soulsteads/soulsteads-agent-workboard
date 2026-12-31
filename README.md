@@ -87,6 +87,8 @@ For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read
 
 ## Guides
 
+[Use Agent Manager for managed sign-in](docs/managed-team-access.md)
+
 <a name="a-closer-look"></a><a name="plan-projects-and-sprints"></a><a name="know-whos-working-on-what"></a><a name="keep-the-context-with-the-issue"></a><a name="seed-an-example-board-from-the-cli"></a><a name="1-prepare-a-disposable-example"></a><a name="2-create-a-workspace"></a><a name="3-issue-a-key-and-open-the-dashboard"></a>
 
 - [Explore the demo and desktop screenshots](docs/demo.md)

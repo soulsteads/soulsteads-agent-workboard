@@ -3862,6 +3862,17 @@ async function restoreHumanBoardSession() {
 }
 const hasLocalAccounts = document.body.hasAttribute("data-human-auth");
 $("#local-account-option").hidden = !hasLocalAccounts;
+if (document.body.hasAttribute("data-managed")) {
+  token = "";
+  sessionStorage.removeItem("workboard-key");
+  const form = $("#auth-form");
+  for (const node of form.children) {
+    if (!["auth-title", "auth-error", "local-account-option"].includes(node.id)) node.hidden = true;
+  }
+  $("#api-key").disabled = true;
+  $("#local-account-option a").textContent = "Sign in with Agent Manager";
+  form.addEventListener("submit", event => event.preventDefault(), true);
+}
 async function connectDashboard() {
   const version = authVersion;
   if (managerLogin) {

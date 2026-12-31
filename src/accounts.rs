@@ -560,6 +560,34 @@ impl Accounts {
         Ok(conn)
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn cutover(&self) -> Result<(), Error> {
+        let conn = self.connection()?;
+        if pending_enrollment(&conn)?.is_some() {
+            return Err(Error::Enrollment);
+        }
+        conn.execute("DELETE FROM sessions", [])?;
+        Ok(())
+    }
+
+    // Called only after a fresh Manager exchange and explicit subject mapping.
+    // The local capability stays server-side and keeps the normal role checks.
+    pub(crate) fn managed_session(&self, username: &str) -> Result<String, Error> {
+        let mut conn = self.connection()?;
+        let generation = conn
+            .query_row(
+                "SELECT generation FROM accounts WHERE username=?1 AND enabled=1",
+                [username],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::Credentials)?;
+        Self::issue(&mut conn, username, generation, None, 900)
+    }
+
     pub(crate) fn login(
         &self,
         username: &str,
@@ -580,6 +608,15 @@ impl Accounts {
             .optional()?;
         let verified = verify(password, record.as_ref().map_or(dummy, |(hash, _)| hash))?;
         let (_, generation) = record.filter(|_| verified).ok_or(Error::Credentials)?;
+        Self::issue(&mut conn, username, generation, previous, TTL)
+    }
+    fn issue(
+        conn: &mut Connection,
+        username: &str,
+        generation: i64,
+        previous: Option<&str>,
+        ttl: i64,
+    ) -> Result<String, Error> {
         let token = URL_SAFE_NO_PAD.encode(random::<32>()?);
         let hash = digest(&token).ok_or(Error::Storage)?;
         // A change concurrent with Argon2 verification invalidates the credential
@@ -590,7 +627,7 @@ impl Accounts {
         if tx.execute(
             "INSERT INTO sessions(digest,username,expires_at)
             SELECT ?1,username,?2 FROM accounts WHERE username=?3 AND enabled=1 AND generation=?4",
-            params![&hash[..], time + TTL, username, generation],
+            params![&hash[..], time + ttl, username, generation],
         )? != 1
         {
             return Err(Error::Credentials);

@@ -40,6 +40,7 @@ const REFILL: Duration = Duration::from_secs(2);
 #[derive(Clone)]
 pub(super) struct Human(Arc<Config>);
 struct Config {
+    managed: Option<crate::managed::Managed>,
     accounts: Accounts,
     origin: String,
     host: String,
@@ -86,7 +87,12 @@ impl Human {
         }
         let host = host.to_string();
         let dummy = accounts::dummy_verifier().map_err(io::Error::other)?;
+        let managed = crate::managed::Managed::load(accounts.directory(), &origin, None)?;
+        if managed.is_some() {
+            accounts.cutover().map_err(io::Error::other)?;
+        }
         Ok(Self(Arc::new(Config {
+            managed,
             accounts,
             origin,
             host,
@@ -103,6 +109,10 @@ impl Human {
             .expect("human configuration is initialized before serving")
             .registration = registration;
         self
+    }
+
+    pub(super) fn managed(&self) -> bool {
+        self.0.managed.is_some()
     }
 
     fn same_site(&self, request: &Request, require_origin: bool) -> bool {
@@ -261,6 +271,8 @@ fn with_cookie(mut response: Response, name: &str, token: &str, age: i64) -> Res
 }
 
 pub(super) fn routes() -> Router<Database> {
+    // Callback requests are handled by the outer managed gate, including
+    // unmatched paths. Unmanaged installs do not expose these endpoints.
     let writes = Router::new()
         .route("/api/human/enroll", post(enroll))
         .route("/api/human/enroll-local", post(enroll_local))
@@ -737,8 +749,12 @@ enum PrivateBoardCommand {
     },
 }
 
+#[derive(Clone)]
+struct ManagerRequest(Human, HeaderMap);
+
 async fn command(
     State(db): State<Database>,
+    managed: Option<Extension<ManagerRequest>>,
     Extension(operator): Extension<Arc<OperatorSession>>,
     Extension(hub): Extension<Arc<Hub>>,
     headers: HeaderMap,
@@ -752,6 +768,15 @@ async fn command(
         Ok(input) => input,
         Err(rejected) => return error(rejected.status(), "Expected a bounded board command"),
     };
+    // The body may have taken time to arrive since route admission.
+    if let Some(Extension(ManagerRequest(human, headers))) = managed {
+        let Some(client) = &human.0.managed else {
+            return forbidden();
+        };
+        if let Err(status) = client.admit(&headers).await {
+            return status.into_response();
+        }
+    }
     let response = query_as_operator(db, operator, move |store, authority| match command {
         BoardCommand::Existing(command) => {
             store.execute_as_operator(authority, key.as_deref(), command)
@@ -870,4 +895,123 @@ async fn roster(Extension(human): Extension<Option<Human>>, request: Request) ->
         Ok(Err(accounts::Error::Credentials)) => unauthorized(),
         _ => unavailable(),
     }
+}
+
+pub(super) async fn manager_gate(
+    Extension(human): Extension<Option<Human>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    use crate::managed::{CALLBACK, START};
+    use axum::http::Method;
+    let Some(human) = human.filter(Human::managed) else {
+        return next.run(request).await;
+    };
+    let managed = human.0.managed.as_ref().expect("selected managed mode");
+    let path = request.uri().path();
+    let headers = request.headers();
+    let get = request.method() == Method::GET;
+    // Preserve explicitly authenticated agent API clients. Browser sign-in,
+    // viewer/admin keys and the old launcher cannot confer agent access.
+    if headers.contains_key(header::AUTHORIZATION) {
+        if !path.starts_with("/api/")
+            || path.starts_with("/api/human/")
+            || path.starts_with("/api/admin/")
+            || headers.contains_key("origin")
+            || headers.contains_key("sec-fetch-site")
+            || headers.contains_key("cookie")
+        {
+            return forbidden();
+        }
+        return next.run(request).await;
+    }
+    if !managed.valid_request(
+        headers,
+        request.uri(),
+        !matches!(*request.method(), Method::GET | Method::HEAD),
+    ) {
+        return forbidden();
+    }
+    if get && path == START && request.uri().query().is_none() {
+        return managed.start().into_response();
+    }
+    if get && path == CALLBACK {
+        let grant = match managed.finish(headers, request.uri()).await {
+            Ok(g) => g,
+            Err(status) => {
+                return (
+                    status,
+                    "Manager sign-in could not be completed. Return to /human to try again.",
+                )
+                    .into_response();
+            }
+        };
+        let accounts = human.0.accounts.clone();
+        let username = grant.account.clone();
+        let Ok(Ok(token)) =
+            tokio::task::spawn_blocking(move || accounts.managed_session(&username)).await
+        else {
+            return forbidden();
+        };
+        managed.logout(headers).await;
+        // Deliver only the non-credential tab label to this callback document.
+        let html = format!(
+            r#"<!doctype html><title>Opening Workboard</title><meta name="binding" content="{}"><script src="/human-binding.js" defer></script><script src="/auth/manager/complete.js" defer></script>"#,
+            binding(&token)
+        );
+        return managed
+            .accept(grant, token, axum::response::Html(html).into_response())
+            .into_response();
+    }
+    if get && path == "/auth/manager/complete.js" {
+        return asset("text/javascript; charset=utf-8",r#"history.replaceState(null,"","/human");workboardHumanBinding.remember(document.querySelector('meta[name="binding"]').content);location.replace("/human");"#).into_response();
+    }
+    if get && path == "/human" {
+        return asset(
+            "text/html; charset=utf-8",
+            include_str!("../../web/human.html").replacen("<body ", "<body data-managed ", 1),
+        )
+        .into_response();
+    }
+    if matches!(
+        path,
+        "/api/human/login"
+            | "/api/human/enroll"
+            | "/api/human/enroll-local"
+            | "/api/human/enrollment"
+            | "/admin/activity"
+            | local_registration::PATH
+    ) {
+        return forbidden();
+    }
+    if !path.starts_with("/api/") {
+        return next.run(request).await;
+    }
+    let logout = path == "/api/human/logout" && request.method() == Method::POST;
+    let check = if logout {
+        managed.logout_handle(headers)
+    } else {
+        managed.admit(headers).await
+    };
+    let handle = match check {
+        Ok(handle) => handle,
+        Err(status) => return status.into_response(),
+    };
+    let prior = logout.then(|| headers.clone());
+    if path == "/api/human/commands" {
+        let proof = ManagerRequest(human.clone(), headers.clone());
+        request.extensions_mut().insert(proof);
+    }
+    // Discard all browser-supplied local session cookies before role checks.
+    let mut value =
+        HeaderValue::from_str(&format!("{COOKIE}={handle}")).expect("generated session");
+    value.set_sensitive(true);
+    request.headers_mut().insert(header::COOKIE, value);
+    let reply = next.run(request).await;
+    if let Some(headers) = prior
+        && reply.status().is_success()
+    {
+        managed.logout(&headers).await;
+    }
+    reply
 }

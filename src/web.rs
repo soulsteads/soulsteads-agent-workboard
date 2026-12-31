@@ -263,6 +263,7 @@ fn router_with_access(
         .route("/issues/{key}/events", get(issue_activity))
         .route("/issues/{key}/comments", get(comments))
         .route_layer(middleware::from_fn_with_state(admin, authenticate_admin));
+    let managed = human.as_ref().is_some_and(human::Human::managed);
     let has_human_accounts = human.is_some();
     let human_api = if has_human_accounts {
         human::routes()
@@ -277,7 +278,15 @@ fn router_with_access(
                 if has_human_accounts {
                     asset(
                         "text/html; charset=utf-8",
-                        index.replacen("<body>", "<body data-human-auth>", 1),
+                        index.replacen(
+                            "<body>",
+                            if managed {
+                                "<body data-human-auth data-managed>"
+                            } else {
+                                "<body data-human-auth>"
+                            },
+                            1,
+                        ),
                     )
                     .into_response()
                 } else {
@@ -358,6 +367,7 @@ fn router_with_access(
         })
         .with_state(db)
         .layer(Extension(hub))
+        .layer(middleware::from_fn(human::manager_gate))
         .layer(Extension(human))
         .layer(middleware::from_fn(headers))
 }
@@ -983,8 +993,13 @@ async fn serve_bound(
     let hub = Arc::new(Hub::new());
     #[cfg(unix)]
     let (app, issuer) = {
-        let viewer = BoardViewer(std::env::var("WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256").ok());
-        let (launch, issuer) = match if web_ui {
+        let managed = human.as_ref().is_some_and(human::Human::managed);
+        let viewer = BoardViewer(
+            (!managed)
+                .then(|| std::env::var("WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256").ok())
+                .flatten(),
+        );
+        let (launch, issuer) = match if web_ui && !managed {
             manager_login::Launch::configure(listener.local_addr()?, viewer.clone())?
         } else {
             None
@@ -1004,7 +1019,11 @@ async fn serve_bound(
             router_with_manager(
                 db.clone(),
                 hub.clone(),
-                ActivityAdmin(std::env::var("WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256").ok()),
+                ActivityAdmin(
+                    (!managed)
+                        .then(|| std::env::var("WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256").ok())
+                        .flatten(),
+                ),
                 viewer,
                 human,
                 launch,
