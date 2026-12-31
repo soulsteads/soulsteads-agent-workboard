@@ -8,7 +8,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 
-def validate_pasted_text(binary, chromium=None, assets=None, baseline=False):
+def validate_pasted_text(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-paste-") as folder:
         db = str(Path(folder) / "paste.sqlite3")
 
@@ -60,15 +60,6 @@ def validate_pasted_text(binary, chromium=None, assets=None, baseline=False):
                                 writes.append(data)
 
                     page.on("request", record)
-                    if assets:
-                        def substitute(body):
-                            def handle(route):
-                                upstream = route.fetch()
-                                assert upstream.ok
-                                route.fulfill(response=upstream, body=body)
-                            return handle
-                        for path, body in assets.items():
-                            page.route(origin + path, substitute(body))
 
                     def paste(field, text):
                         page.evaluate("(text) => navigator.clipboard.writeText(text)", text)
@@ -83,24 +74,22 @@ def validate_pasted_text(binary, chromium=None, assets=None, baseline=False):
                     dialog = page.get_by_role("dialog", name="Create issue")
                     create_title = dialog.get_by_role("textbox", name="Title")
                     create = dialog.get_by_role("button", name="Create issue", exact=True)
-                    if not baseline:
-                        oversized = "é" * 50000 + "Z"
-                        paste(create_title, oversized)
-                        assert create_title.input_value() == oversized
-                        create.click()
-                        expect(dialog.get_by_text("Title must be at most 100,000 bytes", exact=False)).to_be_visible()
-                        assert create_title.input_value() == oversized
-                        assert not writes
+                    oversized = "é" * 50000 + "Z"
+                    paste(create_title, oversized)
+                    assert create_title.input_value() == oversized
+                    create.click()
+                    expect(dialog.get_by_text("Title must be at most 100,000 bytes", exact=False)).to_be_visible()
+                    assert create_title.input_value() == oversized
+                    assert not writes
                     title = "R" * 300 + ("N" if width == 390 else "W")
                     paste(create_title, title)
-                    expected = title[:300] if baseline else title
-                    assert create_title.input_value() == expected
+                    assert create_title.input_value() == title
                     with page.expect_response(lambda response: response.url.endswith("/api/commands") and
                                               response.request.post_data_json["op"] == "issue_create") as sent:
                         create.click()
                     assert sent.value.ok
                     created = sent.value.json()["key"]
-                    assert cli("issue_get", key=created)["issue"]["title"] == expected
+                    assert cli("issue_get", key=created)["issue"]["title"] == title
                     expect(dialog).not_to_be_visible()
 
                     page.goto(origin + f"/?project=QA&issue={seed}")
@@ -113,32 +102,29 @@ def validate_pasted_text(binary, chromium=None, assets=None, baseline=False):
                     edit = issue.get_by_role("textbox", name="Title")
                     edited = ("L" if width == 390 else "M") * 300 + "Y"
                     paste(edit, edited)
-                    expected_edit = edited[:300] if baseline else edited
-                    assert edit.input_value() == expected_edit
+                    assert edit.input_value() == edited
                     issue.get_by_role("button", name="Save changes").click()
                     expect(issue.get_by_text("Issue details saved.", exact=True)).to_be_visible()
-                    assert cli("issue_get", key=seed)["issue"]["title"] == expected_edit
+                    assert cli("issue_get", key=seed)["issue"]["title"] == edited
 
                     comment = issue.get_by_role("textbox", name="Comment")
                     add = issue.get_by_role("button", name="Add comment", exact=True)
-                    if not baseline:
-                        oversized = "é" * 50000 + "J"
-                        paste(comment, oversized)
-                        assert comment.input_value() == oversized
-                        add.click()
-                        expect(issue.get_by_text("Comment must be at most 100,000 bytes", exact=False)).to_be_visible()
-                        assert comment.input_value() == oversized
-                        assert len(writes) == 2
+                    oversized = "é" * 50000 + "J"
+                    paste(comment, oversized)
+                    assert comment.input_value() == oversized
+                    add.click()
+                    expect(issue.get_by_text("Comment must be at most 100,000 bytes", exact=False)).to_be_visible()
+                    assert comment.input_value() == oversized
+                    assert len(writes) == 2
                     note = "D" * 10000 + ("S" if width == 390 else "T")
-                    if width == 1280 and not baseline:
+                    if width == 1280:
                         note = "é" * 49999 + "OK"
                         assert len(note.encode()) == 100000
                     paste(comment, note)
-                    expected_note = note[:10000] if baseline else note
-                    assert comment.input_value() == expected_note
+                    assert comment.input_value() == note
                     add.click()
                     expect(issue.get_by_text("Comment added.", exact=True)).to_be_visible()
-                    assert cli("comment_list", key=seed)[-1]["body"] == expected_note
+                    assert cli("comment_list", key=seed)[-1]["body"] == note
                     assert [row["op"] for row in writes] == ["issue_create", "issue_update", "comment_add"]
-                    print(f"{width}px: paste title={len(expected)}, edit={len(expected_edit)}, comment={len(expected_note.encode())} bytes; 3 expected writes")
+                    print(f"{width}px: paste title={len(title)}, edit={len(edited)}, comment={len(note.encode())} bytes; 3 expected writes")
             browser.close()

@@ -7,7 +7,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 
-def validate_agent_lease_expiry(binary, chromium=None, *, baseline=False):
+def validate_agent_lease_expiry(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-agent-lease-") as folder:
         db = str(Path(folder) / "fixture.sqlite3")
 
@@ -88,14 +88,10 @@ def validate_agent_lease_expiry(binary, chromium=None, *, baseline=False):
 
                     for page, original in zip(pages, focused):
                         expect(page.locator(".metric-note").get_by_text("2 expired leases", exact=False)).to_be_visible(timeout=12000)
-                        if baseline:
-                            status(page, "Single lease", "Working", 1)
-                            status(page, "Mixed workload", "Working", 2)
-                        else:
-                            agent = status(page, "Single lease", "Awaiting recovery", 0)
-                            expect(agent.get_by_text("1 expired lease · awaiting recovery", exact=True)).to_be_visible()
-                            agent = status(page, "Mixed workload", "Working", 1)
-                            expect(agent.get_by_text("1 expired lease · awaiting recovery", exact=True)).to_be_visible()
+                        agent = status(page, "Single lease", "Awaiting recovery", 0)
+                        expect(agent.get_by_text("1 expired lease · awaiting recovery", exact=True)).to_be_visible()
+                        agent = status(page, "Mixed workload", "Working", 1)
+                        expect(agent.get_by_text("1 expired lease · awaiting recovery", exact=True)).to_be_visible()
                         assert original.evaluate("node => node === document.activeElement")
                     assert not writes
                     unchanged = cli("issue_get", key=solo["key"])["issue"]
@@ -114,7 +110,7 @@ def validate_agent_lease_expiry(binary, chromium=None, *, baseline=False):
                         expect(event).to_be_visible()
                     assert not writes
                     browser.close()
-                    print(f"390px and 1280px: lease expiry, mixed workload, focus, and peer recovery checks, baseline={baseline}")
+                    print("390px and 1280px: lease expiry, mixed workload, focus, and peer recovery checks")
             finally:
                 server.terminate()
                 server.wait(timeout=10)

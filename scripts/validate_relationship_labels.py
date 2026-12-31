@@ -7,7 +7,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 
-def validate_relationship_labels(binary, chromium=None, asset=None, baseline=False):
+def validate_relationship_labels(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-relationships-") as folder:
         db = str(Path(folder) / "fixture.sqlite3")
 
@@ -47,12 +47,6 @@ def validate_relationship_labels(binary, chromium=None, asset=None, baseline=Fal
                                     removals.append(command)
 
                         page.on("request", record)
-                        if asset:
-                            def substitute(route):
-                                response = route.fetch()
-                                assert response.ok
-                                route.fulfill(response=response, body=asset)
-                            page.route("**/app.js", substitute)
                         issue = page.locator("#issue-dialog")
 
                         def open_issue(key):
@@ -93,7 +87,7 @@ def validate_relationship_labels(binary, chromium=None, asset=None, baseline=Fal
                         linked_row(related, "Related to")
                         management_row(related, "Relates to")
                         linked_row(duplicate, "Duplicated by")
-                        remove = management_row(duplicate, "Duplicates" if baseline else "Duplicated by")
+                        remove = management_row(duplicate, "Duplicated by")
 
                         page.once("dialog", lambda dialog: dialog.dismiss())
                         remove.click()
@@ -107,7 +101,7 @@ def validate_relationship_labels(binary, chromium=None, asset=None, baseline=Fal
                         remaining = cli("issue_get", key=original)["links"]
                         assert len(remaining) == 2
                         assert {link["kind"] for link in remaining} == {"blocks", "relates_to"}
-                        print(f"Directional relationship controls and one precise removal; baseline={baseline}")
+                        print("Directional relationship controls and one precise removal")
                     browser.close()
             finally:
                 server.terminate()

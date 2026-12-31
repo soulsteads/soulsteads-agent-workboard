@@ -7,7 +7,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 
-def validate_issue_return_focus(binary, chromium=None, asset=None, baseline=False):
+def validate_issue_return_focus(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-return-focus-") as folder:
         db = str(Path(folder) / "fixture.sqlite3")
 
@@ -41,12 +41,6 @@ def validate_issue_return_focus(binary, chromium=None, asset=None, baseline=Fals
                             editor = editor_context.new_page()
                             for role, page in (("observer", observer), ("editor", editor)):
                                 page.set_default_timeout(8000)
-                                if asset:
-                                    def substitute(route):
-                                        response = route.fetch()
-                                        assert response.ok
-                                        route.fulfill(response=response, body=asset)
-                                    page.route("**/app.js", substitute)
                                 page.goto(origin)
                                 page.get_by_label("Workboard key", exact=True).fill(tokens[role])
                                 page.get_by_role("button", name="Connect to workboard").click()
@@ -80,10 +74,7 @@ def validate_issue_return_focus(binary, chromium=None, asset=None, baseline=Fals
                             observer.keyboard.press("Escape")
                             expect(dialog).not_to_be_visible()
                             observer.wait_for_function("() => !new URL(location.href).searchParams.has('issue')")
-                            if baseline:
-                                assert observer.evaluate("document.activeElement.tagName") == "BODY", observer.evaluate("document.activeElement.outerHTML.slice(0, 180)")
-                            else:
-                                expect(card).to_be_focused()
+                            expect(card).to_be_focused()
 
                             search = observer.get_by_role("searchbox", name="Search issues")
                             search.fill("Keep the originating card")
@@ -96,21 +87,20 @@ def validate_issue_return_focus(binary, chromium=None, asset=None, baseline=Fals
                             observer.keyboard.press("Escape")
                             expect(dialog).not_to_be_visible()
                             observer.wait_for_function("() => !new URL(location.href).searchParams.has('issue')")
-                            if not baseline:
-                                expect(search).to_be_focused()  # Filter empty: no board element remains.
+                            expect(search).to_be_focused()  # Filter empty: no board element remains.
                             revision = cli("issue_get", key=key)["issue"]["revision"]
                             cli("issue_update", key=key, expected_revision=revision, title="Keep the originating card")
                             search.focus()
                             expect(card).to_be_visible(timeout=15000)
                             expect(search).to_be_focused()  # No unrelated focus stealing.
-                            print(f"{width}px: live replacement and missing-card focus checks, baseline={baseline}")
+                            print(f"{width}px: live replacement and missing-card focus checks")
                     browser.close()
             finally:
                 server.terminate()
                 server.wait(timeout=10)
 
 
-def validate_live_control_focus(binary, chromium=None, asset=None, baseline=False):
+def validate_live_control_focus(binary, chromium=None):
     """Keyboard controls retain their place across real peer writes."""
     with tempfile.TemporaryDirectory(prefix="workboard-control-focus-") as folder:
         db = str(Path(folder) / "fixture.sqlite3")
@@ -150,12 +140,6 @@ def validate_live_control_focus(binary, chromium=None, asset=None, baseline=Fals
                         with browser.new_context(viewport={"width": width, "height": 844}) as context:
                             page = context.new_page()
                             page.set_default_timeout(10000)
-                            if asset:
-                                def substitute(route):
-                                    response = route.fetch()
-                                    assert response.ok
-                                    route.fulfill(response=response, body=asset)
-                                page.route("**/app.js", substitute)
                             page.goto(f"{origin}/?project=TEAM&view=agents")
                             page.get_by_label("Workboard key", exact=True).fill(token)
                             page.get_by_role("button", name="Connect to workboard").click()
@@ -168,10 +152,7 @@ def validate_live_control_focus(binary, chromium=None, asset=None, baseline=Fals
                             assert old.evaluate("node => node.isConnected")
                             peer_comment()
                             page.wait_for_function("node => !node.isConnected", arg=old)
-                            if baseline:
-                                assert page.evaluate("document.activeElement === document.body")
-                            else:
-                                expect(link).to_be_focused()
+                            expect(link).to_be_focused()
 
                             # A redraw is not a reason to move focus out of navigation.
                             agents = page.locator('[data-view="agents"]')
@@ -188,8 +169,7 @@ def validate_live_control_focus(binary, chromium=None, asset=None, baseline=Fals
                             cli("issue_assign", key=key, expected_revision=revision, assignee=None)
                             page.wait_for_function("node => !node.isConnected", arg=old)
                             expect(link).to_have_count(0)
-                            if not baseline:
-                                expect(agents).to_be_focused()
+                            expect(agents).to_be_focused()
                             revision = cli("issue_get", key=key)["issue"]["revision"]
                             cli("issue_assign", key=key, expected_revision=revision, assignee="editor")
 
@@ -216,10 +196,7 @@ def validate_live_control_focus(binary, chromium=None, asset=None, baseline=Fals
                             page.keyboard.press("Escape")
                             expect(form).not_to_be_visible()
                             settle_frame(page)
-                            if baseline:
-                                assert page.evaluate("document.activeElement === document.body")
-                            else:
-                                expect(first).to_be_focused()
+                            expect(first).to_be_focused()
 
                             # If a peer creates the first issue, focus the visible toolbar action.
                             first.press("Enter")
@@ -230,10 +207,9 @@ def validate_live_control_focus(binary, chromium=None, asset=None, baseline=Fals
                             page.keyboard.press("Escape")
                             expect(form).not_to_be_visible()
                             expect(board_action).to_be_visible()
-                            if not baseline:
-                                expect(board_action).to_be_focused()
+                            expect(board_action).to_be_focused()
                             assert len(cli("issue_list", filter={"project": project})["items"]) == 1
-                            print(f"{width}px: live Agents link and Create issue focus verified, baseline={baseline}")
+                            print(f"{width}px: live Agents link and Create issue focus verified")
                     browser.close()
             finally:
                 server.terminate()
