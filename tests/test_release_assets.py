@@ -4,8 +4,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-import subprocess
-import sys
 import tarfile
 import tempfile
 import unittest

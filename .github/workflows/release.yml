@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name != 'release'
+    if: github.event_name == 'workflow_dispatch'
     name: Workboard native package (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
@@ -59,9 +59,7 @@ jobs:
           actual=$(git rev-parse HEAD)
           printf 'Checked out %s (tree %s) on %s %s\n' "$actual" "$(git rev-parse 'HEAD^{tree}')" "$(uname -s)" "$(uname -m)"
           [[ "$actual" == "$GITHUB_SHA" && "$(uname -s)" == "$KERNEL" && "$(uname -m)" == "$MACHINE" ]]
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$actual" ]]
-          fi
+          [[ "$GITHUB_REF" == refs/heads/main && "$EXPECTED_SHA" == "$actual" ]]
       - name: Test release manifest validation
         run: python3 -B -m unittest discover -s tests -p 'test_release_assets.py' -v
       - name: Prepare native Linux packaging tools
@@ -145,7 +143,7 @@ jobs:
           retention-days: 7
 
   collect:
-    if: github.event_name != 'release'
+    if: github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

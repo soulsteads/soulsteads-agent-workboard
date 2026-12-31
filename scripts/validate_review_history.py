@@ -8,7 +8,7 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 
-def validate_review_history(binary, chromium=None, asset=None):
+def validate_review_history(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-review-history-") as folder:
         db = str(Path(folder) / "fixture.db")
 
@@ -51,12 +51,6 @@ def validate_review_history(binary, chromium=None, asset=None):
             def open_issue(context, origin, role, submission_id=None, key=issue_key):
                 page = context.new_page()
                 page.set_default_timeout(5000)
-                if asset:
-                    def replace_asset(route):
-                        original = route.fetch()
-                        assert original.ok
-                        route.fulfill(response=original, body=asset)
-                    page.route("**/app.js", replace_asset)
                 route = f"/?project=QA&issue={key}"
                 if submission_id:
                     route += f"&submission={submission_id}"
