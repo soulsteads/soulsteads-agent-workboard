@@ -19,6 +19,8 @@ human-project-reader-preview = []
 workspace-preview = []
 
 [dependencies]
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls"] }
 argon2 = "0.5.3"
 axum = "0.8"
 base64 = "0.23"

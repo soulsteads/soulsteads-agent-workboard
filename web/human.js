@@ -1,5 +1,15 @@
 const $ = (id) => document.getElementById(id);
 const form = $("human-login");
+const managed = document.body.hasAttribute("data-managed");
+if (managed) {
+  document.title = "Sign in · Agent Workboard";
+  document.querySelector("h1").textContent = "Workboard account";
+  form.replaceChildren();
+  const link = document.createElement("a");
+  link.href = "/auth/manager/start";
+  link.textContent = "Sign in with Agent Manager";
+  form.append(link);
+}
 const enrollment = $("human-enrollment");
 const recovery = $("owner-recovery");
 const codeHelp = $("owner-code-help");
@@ -136,7 +146,8 @@ function loginPrompt(message = "", tone = "error", { keepBinding = false } = {})
   recovery.hidden = codeHelp.hidden = true;
   form.hidden = false;
   notice(message, tone);
-  $("human-username").focus();
+  if (managed) form.querySelector("a").focus();
+  else $("human-username").focus();
 }
 function request(path, options = {}) {
   return fetch(`/api/human/${path}`, {
@@ -144,6 +155,7 @@ function request(path, options = {}) {
   });
 }
 async function initialPrompt(message = "") {
+  if (managed) return loginPrompt(message);
   try {
     const response = await request("enrollment");
     if (!response.ok) throw new Error();
@@ -341,7 +353,7 @@ async function restore(initial = false) {
 }
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (busy) return;
+  if (busy || managed) return;
   const button = form.querySelector('button[type="submit"]');
   const password = $("human-password");
   const data = JSON.stringify({ username: $("human-username").value, password: password.value });
