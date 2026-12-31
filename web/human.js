@@ -347,7 +347,7 @@ async function restore(initial = false) {
     else await load(state);
   } catch {
     if (previous === active && !busy && binding === workboardHumanBinding.read()) {
-      loginPrompt("Local sign-in is unavailable.", "error", { keepBinding: workboardHumanBinding.desktop });
+      loginPrompt(managed ? "Could not restore your Agent Manager sign-in. Try signing in again." : "Local sign-in is unavailable.", "error", { keepBinding: workboardHumanBinding.desktop });
     }
   }
 }
