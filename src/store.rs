@@ -1,10 +1,10 @@
 mod selection;
 
-use selection::{filtered, issue_query, parse_query, saved_query, select_issues};
 use crate::model::*;
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use selection::{filtered, issue_query, parse_query, saved_query, select_issues};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
