@@ -1,23 +1,17 @@
 """Verify evidence inputs stay locked across a real browser submission."""
-from contextlib import contextmanager
-import json
 from pathlib import Path
-import subprocess
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+
+from web_fixture import cli_for, web_server
 
 
 def validate_evidence_pending(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-evidence-pending-") as folder:
         db = str(Path(folder) / "fixture.sqlite3")
 
-        def cli(op, **fields):
-            result = subprocess.run(
-                [str(binary), "--db", db, "--actor", "worker", "run", json.dumps({"op": op, **fields})],
-                text=True, capture_output=True, check=True,
-            )
-            return json.loads(result.stdout)["result"]
+        cli = cli_for(binary, db, "worker")
 
         cli("agent_register", id="worker", name="Evidence fixture worker")
         cli("project_create", key="QA", name="Evidence fixture")
@@ -29,21 +23,7 @@ def validate_evidence_pending(binary, chromium=None):
                 issue = cli("issue_transition", key=issue["key"], expected_revision=issue["revision"], state=state)
             fixtures.append((mode, issue["key"]))
 
-        @contextmanager
-        def server():
-            with subprocess.Popen(
-                [str(binary), "--db", db, "web", "--listen", "127.0.0.1:0"],
-                text=True, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            ) as process:
-                try:
-                    line = process.stderr.readline()
-                    assert "http://" in line, line
-                    yield "http://" + line.split("http://", 1)[1].split()[0]
-                finally:
-                    process.terminate()
-                    process.wait(timeout=10)
-
-        with server() as origin, sync_playwright() as playwright:
+        with web_server(binary, db) as origin, sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chromium)
             for mode, key in fixtures:
                 with browser.new_context(viewport={"width": 390 if mode == "held" else 1280, "height": 844}) as context:

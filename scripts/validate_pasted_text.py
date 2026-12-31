@@ -1,23 +1,17 @@
 """Verify pasted text against Workboard's live HTTP and SQLite paths."""
-from contextlib import contextmanager
-import json
 from pathlib import Path
-import subprocess
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
+
+from web_fixture import cli_for, web_server
 
 
 def validate_pasted_text(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-paste-") as folder:
         db = str(Path(folder) / "paste.sqlite3")
 
-        def cli(op, **fields):
-            run = subprocess.run(
-                [str(binary), "--db", db, "--actor", "writer", "run", json.dumps({"op": op, **fields})],
-                text=True, capture_output=True, check=True,
-            )
-            return json.loads(run.stdout)["result"]
+        cli = cli_for(binary, db, "writer")
 
         cli("agent_register", id="writer", name="Fixture writer")
         cli("project_create", key="QA", name="Paste test")
@@ -30,21 +24,7 @@ def validate_pasted_text(binary, chromium=None):
         cli("comment_add", key=api_seed, body=plain_comment)
         assert cli("comment_list", key=api_seed)[0]["body"] == plain_comment
 
-        @contextmanager
-        def server():
-            with subprocess.Popen(
-                [str(binary), "--db", db, "web", "--listen", "127.0.0.1:0"],
-                text=True, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            ) as process:
-                try:
-                    line = process.stderr.readline()
-                    assert "http://" in line, line
-                    yield "http://" + line.split("http://", 1)[1].split()[0]
-                finally:
-                    process.terminate()
-                    process.wait(timeout=10)
-
-        with server() as origin, sync_playwright() as playwright:
+        with web_server(binary, db) as origin, sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chromium)
             for width in (390, 1280):
                 with browser.new_context(viewport={"width": width, "height": 844},
