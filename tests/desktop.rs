@@ -22,7 +22,11 @@ fn fixture() -> tempfile::TempDir {
         .create(&bin)
         .unwrap();
     let app = bin.join("soulsteads-workboard-desktop");
-    fs::write(&app, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    fs::write(
+        &app,
+        "#!/bin/sh\ntouch \"$HOME/legacy-app-executed\"\nexit 99\n",
+    )
+    .unwrap();
     fs::set_permissions(app, fs::Permissions::from_mode(0o700)).unwrap();
     home
 }
@@ -48,6 +52,7 @@ fn app(home: &Path, args: &[&str]) -> String {
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
+    assert!(!home.join("legacy-app-executed").exists());
     String::from_utf8(result.stdout).unwrap()
 }
 
@@ -73,11 +78,17 @@ fn installed_ports_respect_direct_overrides_and_product_specific_settings() {
             cmd.args(["--port", "8411"]);
         }
         assert!(cmd.output().unwrap().status.success());
-        assert_eq!(app(home, &[]), "--port\n8411\n");
+        assert_eq!(
+            app(home, &[]),
+            "Open http://127.0.0.1:8411/ in your browser.\n"
+        );
         let legacy = home.join("config/soulsteads/desktop/workboard.port");
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         fs::write(&legacy, "8414\n").unwrap();
-        assert_eq!(app(home, &[]), "--port\n8411\n");
+        assert_eq!(
+            app(home, &[]),
+            "Open http://127.0.0.1:8411/ in your browser.\n"
+        );
         let unit = home.join("config/systemd/user/soulsteads-workboard.service");
         let content = fs::read_to_string(&unit).unwrap();
         fs::write(
@@ -91,8 +102,14 @@ fn installed_ports_respect_direct_overrides_and_product_specific_settings() {
         let desktop = home.join(".soulsteads/workboard");
         fs::create_dir_all(&desktop).unwrap();
         fs::write(desktop.join("desktop.port"), "8412\n").unwrap();
-        assert_eq!(app(home, &[]), "--port\n8412\n");
-        assert_eq!(app(home, &["--port", "8413"]), "--port\n8413\n");
+        assert_eq!(
+            app(home, &[]),
+            "Open http://127.0.0.1:8412/ in your browser.\n"
+        );
+        assert_eq!(
+            app(home, &["--port", "8413"]),
+            "Open http://127.0.0.1:8413/ in your browser.\n"
+        );
     }
 }
 
@@ -135,10 +152,16 @@ fn foreground_launcher_is_bound_to_an_active_local_port() {
     let port = fs::read_to_string(dir.join("foreground.port")).unwrap();
     assert_eq!(
         app(home, &[]),
-        format!("--port\n{port}\n--open-setup\n{}\n", path.display())
+        format!(
+            "Open http://127.0.0.1:{port}/ in your browser.\nOpen the private owner setup launcher locally: {}\n",
+            path.display()
+        )
     );
     let other = if port == "8422" { "8423" } else { "8422" };
-    assert_eq!(app(home, &["--port", other]), format!("--port\n{other}\n"));
+    assert_eq!(
+        app(home, &["--port", other]),
+        format!("Open http://127.0.0.1:{other}/ in your browser.\n")
+    );
     let mismatch = cli(home)
         .env("DISPLAY", ":99")
         .args(["app", "--port", other, "--open-setup"])
@@ -148,6 +171,9 @@ fn foreground_launcher_is_bound_to_an_active_local_port() {
     assert!(!mismatch.status.success());
     assert!(path.is_file());
     drop(child);
-    assert_eq!(app(home, &[]), "--port\n7878\n");
+    assert_eq!(
+        app(home, &[]),
+        "Open http://127.0.0.1:7878/ in your browser.\n"
+    );
     assert!(path.is_file());
 }

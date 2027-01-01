@@ -92,6 +92,7 @@ For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read
 <a name="a-closer-look"></a><a name="plan-projects-and-sprints"></a><a name="know-whos-working-on-what"></a><a name="keep-the-context-with-the-issue"></a><a name="seed-an-example-board-from-the-cli"></a><a name="1-prepare-a-disposable-example"></a><a name="2-create-a-workspace"></a><a name="3-issue-a-key-and-open-the-dashboard"></a>
 
 - [Explore the demo and desktop screenshots](docs/demo.md)
+- [Build the optional same-executable Linux desktop preview](gui/README.md)
 <a name="find-work"></a><a name="safe-retries"></a><a name="live-events-and-webhooks"></a><a name="web-dashboard-and-agent-api-keys"></a><a name="read-only-dashboard-access"></a><a name="read-only-activity-administrator"></a><a name="agent-api-keys"></a><a name="running-and-operating-the-board"></a>
 
 - [Run and integrate Workboard](docs/board-reference.md) · [Command reference](docs/operations.md)

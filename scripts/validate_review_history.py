@@ -1,49 +1,30 @@
 """Exercise review history with real isolated SQLite, HTTP and two browser actors."""
-from contextlib import contextmanager
-import json
 from pathlib import Path
-import subprocess
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
+from web_fixture import cli_for, web_server
 
-def validate_review_history(binary, chromium=None, asset=None):
+
+def validate_review_history(binary, chromium=None):
     with tempfile.TemporaryDirectory(prefix="workboard-review-history-") as folder:
         db = str(Path(folder) / "fixture.db")
 
-        def cli(actor, op, **params):
-            result = subprocess.run(
-                [str(binary), "--db", db, "--actor", actor, "run", json.dumps({"op": op, **params})],
-                text=True, capture_output=True, check=True,
-            )
-            return json.loads(result.stdout)["result"]
+        worker_cli = cli_for(binary, db, "worker")
+        reviewer_cli = cli_for(binary, db, "reviewer")
 
-        cli("worker", "agent_register", id="worker", name="Fixture Worker")
-        cli("reviewer", "agent_register", id="reviewer", name="Fixture Reviewer")
-        cli("reviewer", "project_create", key="QA", name="Review history")
-        issue = cli("reviewer", "issue_create", project="QA", kind="task",
+        worker_cli("agent_register", id="worker", name="Fixture Worker")
+        reviewer_cli("agent_register", id="reviewer", name="Fixture Reviewer")
+        reviewer_cli("project_create", key="QA", name="Review history")
+        issue = reviewer_cli("issue_create", project="QA", kind="task",
                     title="Count fixture inventory", assignee="worker")
         issue_key = issue["key"]
         for state in ("ready", "in_progress"):
-            issue = cli("worker", "issue_transition", key=issue_key,
+            issue = worker_cli("issue_transition", key=issue_key,
                         expected_revision=issue["revision"], state=state)
-        keys = {name: cli("reviewer", "api_key_create", agent=name, label="History fixture")["api_key"]
+        keys = {name: reviewer_cli("api_key_create", agent=name, label="History fixture")["api_key"]
                 for name in ("worker", "reviewer")}
-
-        @contextmanager
-        def server():
-            with subprocess.Popen(
-                [str(binary), "--db", db, "web", "--listen", "127.0.0.1:0"],
-                text=True, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
-            ) as process:
-                try:
-                    line = process.stderr.readline()
-                    assert "http://" in line, line
-                    yield "http://" + line.split("http://", 1)[1].split()[0]
-                finally:
-                    process.terminate()
-                    process.wait(timeout=10)
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chromium)
@@ -51,12 +32,6 @@ def validate_review_history(binary, chromium=None, asset=None):
             def open_issue(context, origin, role, submission_id=None, key=issue_key):
                 page = context.new_page()
                 page.set_default_timeout(5000)
-                if asset:
-                    def replace_asset(route):
-                        original = route.fetch()
-                        assert original.ok
-                        route.fulfill(response=original, body=asset)
-                    page.route("**/app.js", replace_asset)
                 route = f"/?project=QA&issue={key}"
                 if submission_id:
                     route += f"&submission={submission_id}"
@@ -90,10 +65,14 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(first_submission.get_by_text("Evidence for Initial count", exact=True)).to_be_visible()
                 assert set(first_submission.locator("p").all_inner_texts()) & set(first_review.locator("p").all_inner_texts())
 
-            with server() as origin, browser.new_context(viewport={"width": 390, "height": 844}) as worker,                     browser.new_context(viewport={"width": 1280, "height": 900}) as reviewer:
+            with (
+                web_server(binary, db) as origin,
+                browser.new_context(viewport={"width": 390, "height": 844}) as worker,
+                browser.new_context(viewport={"width": 1280, "height": 900}) as reviewer,
+            ):
                 worker_issue = open_issue(worker, origin, "worker")
                 submit(worker_issue, "Initial count", "https://example.invalid/pantry-sheet")
-                first = cli("worker", "issue_get", key=issue_key)["issue"]["submission"]
+                first = worker_cli("issue_get", key=issue_key)["issue"]["submission"]
                 reviewer_issue = open_issue(reviewer, origin, "reviewer", first["id"])
                 review_note = "Count the <loading bay> as well."
                 note = reviewer_issue.get_by_label("Review note")
@@ -118,7 +97,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_visible()
                 expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_focused()
                 assert received == [200]
-                issued = cli("worker", "issue_get", key=issue_key)["issue"]
+                issued = worker_cli("issue_get", key=issue_key)["issue"]
                 assert issued["review"]["submission_id"] == first["id"] and issued["review"]["note"] == review_note
                 worker_issue = open_issue(worker, origin, "worker", first["id"])
                 expect(worker_issue.get_by_role("heading", name="Independent review")).to_be_visible()
@@ -173,7 +152,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(worker_issue.get_by_role("heading", name="Submitted evidence")).to_have_count(0)
                 past_history(worker_issue)
                 submit(worker_issue, "Updated count", "fixture:loading-bay")
-                current_issue = cli("worker", "issue_get", key=issue_key)["issue"]
+                current_issue = worker_cli("issue_get", key=issue_key)["issue"]
                 current = current_issue["submission"]
                 reviewer_issue = open_issue(reviewer, origin, "reviewer", current["id"])
                 comparison = reviewer_issue.locator("#submission-comparison")
@@ -188,7 +167,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(latest.get_by_text(current["id"], exact=True)).to_be_visible()
                 expect(latest.get_by_text("fixture:loading-bay", exact=True)).to_be_visible()
                 expect(latest.get_by_text("No independent review was recorded for this submission.")).to_be_visible()
-                assert cli("worker", "issue_get", key=issue_key)["issue"] == current_issue
+                assert worker_cli("issue_get", key=issue_key)["issue"] == current_issue
                 approved_note = "Approved the updated inventory."
                 reviewer_issue.get_by_label("Review note").fill(approved_note)
                 attempts = []
@@ -207,7 +186,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(reviewer_issue.get_by_text("The result is unknown", exact=False)).to_be_visible()
                 expect(approval).to_be_focused()
                 expect(reviewer_issue.get_by_label("Review note")).to_have_value(approved_note)
-                assert cli("worker", "issue_get", key=issue_key)["issue"]["review"]["submission_id"] == current["id"]
+                assert worker_cli("issue_get", key=issue_key)["issue"]["review"]["submission_id"] == current["id"]
                 reviewer_issue.page.keyboard.press("Enter")
                 expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_visible()
                 expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_focused()
@@ -215,7 +194,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(earlier.get_by_text("Count the <loading bay> as well.", exact=False)).to_be_visible()
                 reviewer_issue.page.unroute("**/api/commands", interrupt_review)
                 assert attempts == [200, 200]
-                events = cli("worker", "events", key=issue_key, limit=100)
+                events = worker_cli("events", key=issue_key, limit=100)
                 assert sum(event["action"] == "review_recorded"
                            and event["data"]["review"]["submission_id"] == current["id"] for event in events) == 1
                 change_state(reviewer_issue, "done")
@@ -223,7 +202,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(decision).to_be_focused()
                 expect(decision).to_have_accessible_description("Current issue status: Done")
 
-            with server() as origin, browser.new_context() as worker:
+            with web_server(binary, db) as origin, browser.new_context() as worker:
                 worker_issue = open_issue(worker, origin, "worker")
                 past_history(worker_issue)
                 expect(worker_issue.get_by_role("heading", name="Independent review")).to_be_visible()
@@ -232,25 +211,25 @@ def validate_review_history(binary, chromium=None, asset=None):
                 latest_review = worker_issue.locator("#issue-events details").filter(has_text="Review record · Approved")
                 latest_review.locator("summary").click()
                 expect(latest_review.get_by_text("Approved the updated inventory.", exact=True)).to_be_visible()
-                final = cli("worker", "issue_get", key=issue_key)["issue"]
+                final = worker_cli("issue_get", key=issue_key)["issue"]
                 assert final["state"] == "done" and final["review"]["approved"]
 
-                artifact_issue = cli("reviewer", "issue_create", project="QA", kind="task",
+                artifact_issue = reviewer_cli("issue_create", project="QA", kind="task",
                                      title="Check the manifest identity", assignee="worker")
                 artifact_key = artifact_issue["key"]
                 for state in ("ready", "in_progress"):
-                    artifact_issue = cli("worker", "issue_transition", key=artifact_key,
+                    artifact_issue = worker_cli("issue_transition", key=artifact_key,
                                          expected_revision=artifact_issue["revision"], state=state)
                 files = [{"path": "inventory.csv", "sha256": "a" * 64},
                          {"path": "locations.txt", "sha256": "b" * 64}]
 
                 def submit_manifest(issue, entries):
-                    return cli("worker", "issue_submit", key=artifact_key, expected_revision=issue["revision"],
+                    return worker_cli("issue_submit", key=artifact_key, expected_revision=issue["revision"],
                                summary="Inventory manifest", evidence=[{"reference": "fixture:count", "summary": "Count"}],
                                artifact={"version": 1, "files": entries})
 
                 first_manifest = submit_manifest(artifact_issue, files)
-                ready = cli("worker", "issue_transition", key=artifact_key,
+                ready = worker_cli("issue_transition", key=artifact_key,
                             expected_revision=first_manifest["revision"], state="in_progress")
                 reversed_manifest = submit_manifest(ready, list(reversed(files)))
                 artifact_view = open_issue(worker, origin, "worker", reversed_manifest["submission"]["id"], artifact_key)

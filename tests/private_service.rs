@@ -97,9 +97,20 @@ fn private_install_reuses_exact_bytes_after_removal_and_rejects_altered_units() 
     let bin = home.join(".soulsteads/bin");
     fs::DirBuilder::new().mode(0o700).create(&bin).unwrap();
     let desktop = bin.join("soulsteads-workboard-desktop");
-    fs::write(&desktop, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    let sentinel = home.join("legacy-desktop-launched");
+    fs::write(
+        &desktop,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/legacy-desktop-launched\"\n",
+    )
+    .unwrap();
     fs::set_permissions(&desktop, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(run(home, &["app"]).stdout, b"--port\n8411\n");
+    let opened = run(home, &["app"]);
+    assert!(opened.status.success(), "{opened:?}");
+    assert_eq!(
+        opened.stdout,
+        b"Open http://127.0.0.1:8411/ in your browser.\n"
+    );
+    assert!(!sentinel.exists());
     fs::write(home.join(UNIT), unit.replace("8411", "8412")).unwrap();
     assert!(!run(home, &["app"]).status.success());
     fs::write(home.join(UNIT), unit).unwrap();
@@ -112,6 +123,7 @@ fn private_install_reuses_exact_bytes_after_removal_and_rejects_altered_units() 
     assert!(!run(home, INSTALL).status.success());
     assert_eq!(fs::read(copy).unwrap(), b"substituted");
     assert!(!home.join(UNIT).exists());
+    assert!(!sentinel.exists());
 }
 
 #[test]
