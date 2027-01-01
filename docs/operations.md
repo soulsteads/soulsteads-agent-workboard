@@ -382,9 +382,11 @@ and view the account roster. Save the Workboard key printed by setup for
 issue-board and agent access. Existing boards, managed launches, and scripted
 `setup` retain their current setup paths.
 
-With the [Linux Workboard app](https://github.com/soulsteads/soulsteads-platform/blob/a2ba9d0/docs/desktop-apps.md#build-and-install-on-linux)
-installed, use `soulsteads-workboard app` to open your running board.
-It finds a fresh local setup, including a custom port and any unopened
+For older published Linux releases, the [separate desktop app](https://github.com/soulsteads/soulsteads-platform/blob/a2ba9d0/docs/desktop-apps.md#build-and-install-on-linux)
+can open a running board with `soulsteads-workboard app`. The [optional
+same-executable Linux source-build preview](../gui/README.md) uses that same
+command without a companion executable; the headless build prints the browser address.
+The native app finds a fresh local setup, including a custom port and any unopened
 account form. If the form is already open in your browser, finish registration
 there, then choose **Sign in with a local account** in the app. Use the same
 `--db` or `--human-auth-dir` as setup for a custom location.
@@ -807,8 +809,9 @@ soulsteads-workboard service start
 soulsteads-workboard service status --json
 ```
 
-Keep the key printed by setup for issue-board sign-in. If the Linux Workboard
-desktop app is installed, open it with `soulsteads-workboard app`.
+Keep the key printed by setup for issue-board sign-in. Open the board in your
+browser, or use `soulsteads-workboard app` with an installed legacy desktop app
+or the optional [same-executable Linux source build](../gui/README.md).
 
 On macOS, the same user service commands manage
 `~/Library/LaunchAgents/org.soulsteads.workboard.plist`.
