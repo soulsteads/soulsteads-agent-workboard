@@ -4,24 +4,24 @@ Use a checksummed native package when you don't want to build from source. For a
 
 ## Choose the release archive or package
 
-Workboard 0.5.0 distributes the following native artifacts:
+Workboard 0.6.1 distributes the following native artifacts:
 
 | Platform | Artifact |
 | --- | --- |
 | Linux x86-64 and ARM64 | tar.gz archive or Debian package (amd64/arm64) |
 | macOS Intel and Apple Silicon | tar.gz archive |
 
-Download the matching artifact and `SHA256SUMS` from the same [GitHub release](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.5.0). Verify its exact digest before extraction or installation.
+Download the matching artifact and `SHA256SUMS` from the same [GitHub release](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.6.1). Verify its exact digest before extraction or installation.
 
 Use Ubuntu 24.04 (glibc 2.39) or a newer compatible Linux distribution for
-the 0.5.0 native archives. Debian package metadata declares the actual loader
+the 0.6.1 native archives. Debian package metadata declares the actual loader
 and shared-library dependencies. The 0.4.0 service quickstart remains pinned
 to its original Linux x86-64 release and prerequisites.
 
 ## Install and check the executable
 
 - **Archive:** extract it into a private directory; copy the complete archive's notices with its executable. Run its `soulsteads-workboard --version` and `--help`.
-- **Debian package:** use `sudo apt install ./soulsteads-agent-workboard_0.5.0-1_amd64.deb` or the equivalent arm64 filename for your architecture.
+- **Debian package:** use `sudo apt install ./soulsteads-agent-workboard_0.6.1-1_amd64.deb` or the equivalent arm64 filename for your architecture.
 
 No compiled package starts a service. Use a separate SQLite database for evaluation. Stop current processes and back up an existing database before changing versions.
 
@@ -81,7 +81,7 @@ to Platform.
 
 ## Apple Silicon CI smoke test
 
-The regular [CI workflow](../.github/workflows/ci.yml) also checks a native
+The manual [CI workflow](../.github/workflows/ci.yml) also checks a native
 archive separately from the release workflow. It verifies the checksum,
 extracts the binary, and creates and reads a demo project in an isolated
 database. This check does not install a service or publish a release.

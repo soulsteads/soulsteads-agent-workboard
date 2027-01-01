@@ -1,6 +1,7 @@
 mod account_cli;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod desktop_dispatch;
 #[cfg(target_os = "linux")]
 #[rustfmt::skip]
 #[path = "../web/platform-ui/private_service.rs"]
@@ -8,6 +9,9 @@ mod desktop;
 mod private_service;
 #[rustfmt::skip]
 #[path = "../web/platform-ui/product_app.rs"]
+// The reviewed Platform snapshot also includes the legacy launcher. Workboard
+// uses only its port discovery on Linux; the native overlay is in-process.
+#[allow(dead_code)]
 mod product_app;
 #[rustfmt::skip]
 #[path = "../web/platform-ui/user_service.rs"]
@@ -33,7 +37,8 @@ use std::{
 #[command(
     name = "soulsteads-workboard",
     version,
-    about = "Keep agent work visible and actionable. Issue coordination for agents; JSON on stdout, diagnostics on stderr. See docs/operations.md."
+    about = "Keep agent work visible and actionable. Issue coordination for agents; JSON on stdout, diagnostics on stderr. See docs/operations.md.",
+    after_help = desktop_dispatch::HELP_FOOTER
 )]
 struct Args {
     /// SQLite board state (default: ~/.soulsteads/workboard/workboard.sqlite3;
@@ -105,7 +110,7 @@ enum Mode {
         #[arg(long)]
         human_dev_allow_http_loopback: bool,
     },
-    /// Open the independently installed Workboard desktop app.
+    /// Open native Workboard in a desktop build, or show the browser address.
     App {
         /// Override the desktop preference and the discovered local listener.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
