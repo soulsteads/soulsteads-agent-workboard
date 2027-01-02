@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "soulsteads-agent-workboard"
-version = "0.6.1"
+version = "0.7.0-pre"
 dependencies = [
  "argon2",
  "axum",
