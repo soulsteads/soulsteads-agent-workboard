@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0-pre
+
+Apply Manager product roles to Workboard accounts, improve managed session recovery messages and update issue selection and browser checks.
+
 ## 0.6.1
 
 Changes since [v0.6.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.6.0).
